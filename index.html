@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'"
+    />
+    <title>Alliance</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="extra.css" />
+  </head>
+  <body>
+    <header>
+      <div id="strip">
+        <button
+          data-a="tabs"
+          title="Все вкладки"
+          data-i="chevron-down"
+        ></button>
+        <div id="tabs"></div>
+        <button
+          data-a="new"
+          data-i="plus"
+          title="Новая вкладка (Ctrl+T)"
+        ></button>
+        <div class="drag"></div>
+        <button data-a="min" data-i="minus" title="Свернуть"></button
+        ><button data-a="max" data-i="square" title="Развернуть"></button
+        ><button data-a="close" data-i="x" title="Закрыть"></button>
+      </div>
+      <nav>
+        <button data-a="back" data-i="arrow-left" title="Назад"></button
+        ><button data-a="next" data-i="arrow-right" title="Вперёд"></button
+        ><button data-a="reload" data-i="rotate-cw" title="Обновить"></button
+        ><button data-a="home" data-i="house" title="Главная"></button>
+        <form id="bar">
+          <span id="security"></span
+          ><input
+            id="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Введите адрес или поисковый запрос"
+            aria-label="Адрес"
+          /><button
+            data-a="star"
+            type="button"
+            data-i="star"
+            title="Добавить в закладки (Ctrl+D)"
+          ></button>
+        </form>
+        <button data-a="extensions" data-i="puzzle" title="Расширения"></button
+        ><button data-a="vault" data-i="key-round" title="Пароли"></button
+        ><button data-a="downloads" data-i="download" title="Загрузки"></button
+        ><button data-a="history" data-i="history" title="История"></button
+        ><i></i
+        ><button
+          data-a="profile"
+          title="Профиль Google"
+          data-i="circle-user-round"
+        ></button
+        ><button data-a="menu" data-i="menu" title="Меню Alliance"></button>
+      </nav>
+    </header>
+    <main>
+      <section id="home">
+        <canvas></canvas>
+        <div id="weather"></div>
+        <div class="meteor"></div>
+        <div id="center">
+          <h1><span data-i="crown"></span>Alliance</h1>
+          <form id="search">
+            <button
+              type="button"
+              data-a="engine"
+              title="Поисковая система"
+            ></button
+            ><input
+              autocomplete="off"
+              id="q"
+              placeholder="Поиск или ввод адреса"
+              aria-label="Поиск или ввод адреса"
+            /><button data-i="arrow-right" title="Перейти"></button>
+          </form>
+          <div id="links"></div>
+        </div>
+        <footer>
+          <div id="clock"></div>
+          <button data-a="custom" data-i="sliders-horizontal">Настроить</button>
+        </footer>
+      </section>
+      <div id="pages"></div>
+      <div id="error" hidden></div>
+    </main>
+    <aside hidden></aside>
+    <section
+      id="passwordOffer"
+      role="dialog"
+      aria-labelledby="offerTitle"
+      hidden
+    >
+      <h2 id="offerTitle"></h2>
+      <p id="offerSite"></p>
+      <strong id="offerUser"></strong>
+      <div class="row">
+        <button id="declineOffer">Не сейчас</button
+        ><button id="acceptOffer"></button>
+      </div>
+    </section>
+    <div id="suggest" role="listbox" hidden></div>
+    <dialog id="linkEditor" aria-labelledby="linkHeading">
+      <h2 id="linkHeading"></h2>
+      <label
+        >Название<input id="name" maxlength="30" autocomplete="off" autofocus
+      /></label>
+      <label
+        >Адрес сайта<input
+          id="href"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="https://example.com"
+      /></label>
+      <p role="alert" hidden></p>
+      <div class="row">
+        <button data-a="cancelLink">Отмена</button
+        ><button class="primary" id="saveLink">Сохранить</button>
+      </div>
+      <button id="removeLink"></button>
+    </dialog>
+    <div id="toast" hidden></div>
+    <script src="icons.js"></script>
+    <script src="sky.js"></script>
+    <script src="motion.js"></script>
+    <script src="ui.js"></script>
+    <script src="features.js"></script>
+  </body>
+</html>

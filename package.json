@@ -1,0 +1,28 @@
+{
+  "name": "alliance",
+  "version": "0.2.3",
+  "description": "",
+  "main": "bootstrap.js",
+  "scripts": {
+    "test": "node test.js",
+    "start": "electron .",
+    "build": "node build.js",
+    "release": "node release.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@fortawesome/free-brands-svg-icons": "^7.3.1",
+    "electron": "^45.8.1",
+    "lucide-static": "^1.94.0",
+    "playwright-core": "^1.66.0",
+    "png-to-ico": "^3.0.2",
+    "prettier": "^3.10.3",
+    "rcedit": "^5.0.2",
+    "sharp": "^0.35.6",
+    "simple-icons": "^16.41.0"
+  },
+  "productName": "Alliance"
+}

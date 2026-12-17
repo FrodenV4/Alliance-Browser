@@ -1,0 +1,509 @@
+let settingsInfo = {},
+  entries = [],
+  busy = false,
+  syncTime = "",
+  syncError = "";
+async function request(a, p) {
+  const result = await desktop.request(a, p);
+  if (result.error) throw Error(result.error);
+  return result.value;
+}
+function profile() {
+  show(
+    "profile",
+    "Профиль Google",
+    '<p>Укажите основной адрес для поиска и сервисов Google. Для входа откроется accounts.google.com. Пароль вводите только там.</p><input type="email" placeholder="Имя@gmail.com" id="account" value="' +
+      esc(state.google) +
+      '">' +
+      '<button class="primary" data-a="signin">Войти в Google</button>' +
+      button("prefer", "check", "Сделать адрес основным") +
+      (state.google
+        ? "<p>Основной адрес · " + esc(state.google) + "</p>"
+        : "") +
+      '<div class="group">' +
+      ["Gmail", "Диск", "Календарь", "Аккаунт Google"]
+        .map((label, i) => button("service:" + i, "Google", label))
+        .join("") +
+      "</div>" +
+      button("forget", "x", "Сбросить выбор адреса") +
+      button("cloud", "cloud", "Синхронизация Alliance") +
+      "<p>Адрес служит подсказкой. Google управляет входом и сеансами. Сброс адреса не завершает сеанс.</p>",
+  );
+}
+function extensions() {
+  show(
+    "extensions",
+    "Расширения",
+    button("extension", "plus", "Загрузить распакованное") +
+      "<p>Выберите папку с manifest.json. Поддерживается часть API Chrome. После изменений обновите сайт.</p>" +
+      settingsInfo.extensions
+        .map(
+          (x, j) =>
+            '<div class="group"><p>' +
+            esc(x.name) +
+            " · " +
+            esc(x.version || "") +
+            '</p><div class="row">' +
+            button(
+              "switchExt:" + j,
+              x.enabled ? "check" : "square",
+              x.error
+                ? "Ошибка загрузки"
+                : x.enabled
+                  ? "Включено"
+                  : "Выключено",
+            ) +
+            button("removeExt:" + j, "trash-2", "Удалить") +
+            "</div></div>",
+        )
+        .join(""),
+  );
+}
+function targetSite() {
+  if (
+    !current.ready ||
+    !current.url.startsWith("https://") ||
+    current.err ||
+    current.loading
+  )
+    return null;
+  return {
+    origin: new URL(current.url).origin,
+    tab: current.view.getWebContentsId(),
+  };
+}
+let editingSite;
+async function vault() {
+  entries = await request("list");
+  editingSite = targetSite();
+  const origin = editingSite?.origin;
+  entries.sort(
+    (a, b) => Number(b.origin === origin) - Number(a.origin === origin),
+  );
+  show(
+    "vault",
+    "Пароли",
+    button(
+      "offerSetting",
+      settingsInfo.offerPasswords === false ? "square" : "check",
+      "Предлагать сохранять пароли",
+    ) +
+      "<p>Локальное хранилище Windows. Пароли не синхронизируются.</p>" +
+      (origin
+        ? '<div class="group"><p>' +
+          esc(origin) +
+          '</p><input id="login" autocomplete="off" placeholder="Логин"><input id="password" autocomplete="new-password" type="password" placeholder="Пароль"><div class="row">' +
+          button("generate", "sparkles", "Создать") +
+          button("revealPassword", "eye", "Показать") +
+          '</div><button data-a="savePass" class="primary">Сохранить или заменить</button></div>'
+        : "<p>Откройте HTTPS-сайт, чтобы сохранить или заполнить пароль.</p>") +
+      entries
+        .map(
+          (x, j) =>
+            '<div class="row">' +
+            button(
+              (origin === x.origin ? "fillPass:" : "openPass:") + j,
+              origin === x.origin ? "key-round" : "external-link",
+              "<span>" +
+                esc(x.user) +
+                "<small>" +
+                esc(x.origin) +
+                "</small></span>",
+            ) +
+            button("deletePass:" + j, "trash-2") +
+            "</div>",
+        )
+        .join("") +
+      (entries.length
+        ? "<p>Нажмите на запись для перехода к сайту или заполнения открытой формы. Отправьте её самостоятельно.</p>"
+        : ""),
+  );
+}
+function cloud() {
+  show(
+    "cloud",
+    "Синхронизация",
+    "<p>Выберите одну и ту же общую папку на устройствах, например в OneDrive. Закладки, быстрые ссылки и оформление сохраняются в ней открытым текстом.</p><p>При подключении закладки объединятся, настройки из папки получат приоритет. Пароли, адрес Google, cookie и история остаются на устройстве.</p>" +
+      (settingsInfo.folder
+        ? '<div class="group"><p>' +
+          esc(settingsInfo.folder) +
+          "</p><p>" +
+          esc(
+            syncError ||
+              (syncTime ? "Последняя проверка · " + syncTime : "Подключение…"),
+          ) +
+          "</p></div>" +
+          button("sync", "refresh-cw", "Синхронизировать") +
+          button("stopSync", "x", "Отключить")
+        : button("folder", "folder", "Выбрать папку")),
+  );
+}
+function updatePanel() {
+  show(
+    "updatesPanel",
+    "Alliance " + esc(settingsInfo.version),
+    "<p>Подписанные обновления Alliance устанавливаются при следующем запуске. Проверка при запуске и каждый час. Для обновления Chromium нужна полная сборка.</p><p>" +
+      (settingsInfo.updates
+        ? esc(settingsInfo.updates)
+        : "Источник пока не подключён. Выберите папку издателя с файлом alliance.json.") +
+      "</p><p>" +
+      esc(settingsInfo.status) +
+      "</p>" +
+      button("updates", "folder", "Папка выпусков") +
+      (settingsInfo.updates
+        ? button("check", "refresh-cw", "Проверить сейчас") +
+          button("stopUpdates", "x", "Отключить")
+        : ""),
+  );
+}
+async function syncNow() {
+  if (quickDrag || editor.open || busy || !settingsInfo.folder) return;
+  busy = true;
+  try {
+    const { history, google, ...prefs } = state;
+    const before = JSON.stringify(prefs),
+      res = await request("sync", prefs);
+    if (!res || !settingsInfo.folder) return;
+    const original = JSON.parse(before);
+    let changed = false;
+    for (const [key, val] of Object.entries(res)) {
+      if (
+        JSON.stringify(state[key]) === JSON.stringify(original[key]) &&
+        JSON.stringify(state[key]) !== JSON.stringify(val)
+      ) {
+        if (key === "links" && quickDrag) continue;
+        state[key] = val;
+        changed = true;
+      }
+    }
+    if (changed) {
+      save();
+      customize();
+      render();
+      if (menu === "marks") library("marks");
+      if (menu === "custom") settings();
+    }
+    syncTime = new Date().toLocaleTimeString("ru-RU");
+    syncError = "";
+  } catch (e) {
+    syncError = e.message;
+  } finally {
+    busy = false;
+    if (menu === "cloud") cloud();
+  }
+}
+async function feature(a, j) {
+  switch (a) {
+    case "contact":
+      return contactEditor();
+    case "saveContact":
+    case "clearContact": {
+      const values = Object.fromEntries(
+        [...panel.querySelectorAll("[data-contact]")].map((el) => [
+          el.dataset.contact,
+          el.value.trim(),
+        ]),
+      );
+      await request("setContact", a === "clearContact" ? {} : values);
+      hide();
+      toast(a === "clearContact" ? "Данные удалены" : "Данные сохранены");
+      return;
+    }
+    case "scene":
+      state.scene = j;
+      save();
+      customize();
+      settings();
+      return;
+    case "profile":
+      return profile();
+    case "signin":
+    case "prefer": {
+      const email = $("#account").value.trim();
+      if (!$("#account").checkValidity() || (!email && a === "prefer"))
+        return toast("Введите адрес электронной почты");
+      state.google = email;
+      save();
+      customize();
+      if (a === "signin")
+        create(
+          "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fmyaccount.google.com%2F" +
+            (email ? "&Email=" + encodeURIComponent(email) : ""),
+        );
+      else {
+        profile();
+        toast("Основной адрес сохранён");
+      }
+      return;
+    }
+    case "forget":
+      state.google = "";
+      save();
+      customize();
+      return profile();
+    case "service":
+      return create(
+        [
+          "https://mail.google.com/mail/",
+          "https://drive.google.com/drive/",
+          "https://calendar.google.com/calendar/",
+          "https://myaccount.google.com/",
+        ][j] +
+          (state.google ? "?authuser=" + encodeURIComponent(state.google) : ""),
+      );
+    case "offerSetting":
+      settingsInfo = await request(
+        "offerSetting",
+        settingsInfo.offerPasswords === false,
+      );
+      return vault();
+    case "vault":
+      return vault();
+    case "generate": {
+      const chars =
+        "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%_-";
+      const b = crypto.getRandomValues(new Uint8Array(24));
+      $("#password").value = Array.from(b, (x) => chars[x % chars.length]).join(
+        "",
+      );
+      return;
+    }
+    case "revealPassword": {
+      const el = $("#password");
+      el.type = el.type === "password" ? "text" : "password";
+      act(a).innerHTML =
+        el.type === "text"
+          ? icon("eye-off") + "Скрыть"
+          : icon("eye") + "Показать";
+      return;
+    }
+    case "savePass":
+      await request(a, {
+        ...editingSite,
+        user: $("#login").value.trim(),
+        pass: $("#password").value,
+      });
+      toast("Пароль сохранён");
+      return vault();
+    case "openPass":
+      return create(entries[j].origin);
+    case "fillPass":
+    case "deletePass":
+      await request(a, { ...targetSite(), id: entries[j].id });
+      if (a === "deletePass") return vault();
+      hide();
+      toast("Форма заполнена");
+      return;
+    case "sync":
+      return syncNow();
+  }
+  settingsInfo = await request(
+    ["cloud", "extensions", "updatesPanel"].includes(a) ? "info" : a,
+    j,
+  );
+  if (["extensions", "switchExt", "removeExt", "extension"].includes(a))
+    extensions();
+  else if (["cloud", "folder", "stopSync"].includes(a)) {
+    cloud();
+    if (a === "folder") await syncNow();
+  } else updatePanel();
+}
+function featureAction(command) {
+  const [a, j] = command.split(":");
+  if (
+    !"offerSetting contact saveContact clearContact scene profile signin prefer forget service vault generate revealPassword savePass openPass fillPass deletePass sync cloud folder stopSync extensions switchExt removeExt extension updatesPanel updates stopUpdates check"
+      .split(" ")
+      .includes(a)
+  )
+    return false;
+  feature(a, Number(j)).catch((e) => toast(e.message));
+  return true;
+}
+request("info").then((info) => {
+  settingsInfo = info;
+  syncNow();
+});
+setInterval(syncNow, 30000);
+
+let syncTimer;
+window.addEventListener("alliance-save", () => {
+  if (settingsInfo.folder && !busy) {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(syncNow, 1200);
+  }
+});
+
+async function contactEditor() {
+  const profile = await request("contact");
+  const fields = {
+    "given-name": "Имя",
+    "family-name": "Фамилия",
+    email: "Электронная почта",
+    tel: "Телефон",
+    "address-line1": "Улица, дом, квартира",
+    "address-level2": "Город",
+    "postal-code": "Почтовый индекс",
+  };
+  show(
+    "contact",
+    "Автозаполнение",
+    "<p>Данные шифруются на этом компьютере. Выберите подсказку на HTTPS-сайте для заполнения пустых полей формы.</p>" +
+      Object.entries(fields)
+        .map(
+          ([key, title]) =>
+            '<label class="contact">' +
+            title +
+            '<input autocomplete="off" maxlength="180" data-contact="' +
+            key +
+            '" value="' +
+            esc(profile[key] || "") +
+            '"></label>',
+        )
+        .join("") +
+      '<button data-a="saveContact" class="primary">Сохранить</button>' +
+      button("clearContact", "trash-2", "Удалить данные"),
+  );
+}
+const offerBox = $("#suggest");
+offerBox.onmousedown = (e) => e.preventDefault();
+offerBox.onclick = (e) => e.stopPropagation();
+function addChoice(symbol, title, subtitle, action) {
+  const option = document.createElement("button");
+  option.setAttribute("role", "option");
+  option.innerHTML =
+    icon(symbol) +
+    "<span>" +
+    esc(title) +
+    (subtitle ? "<small>" + esc(subtitle) + "</small>" : "") +
+    "</span>";
+  option.onclick = () => {
+    closeOffers();
+    action();
+  };
+  offerBox.append(option);
+}
+function placeOffers(left, top, width) {
+  Object.assign(offerBox.style, {
+    left: left + "px",
+    top: top + "px",
+    width: width + "px",
+    maxHeight: Math.max(70, innerHeight - top - 12) + "px",
+  });
+  offerBox.hidden = false;
+  offerBox.scrollTop = 0;
+}
+async function offerFields(kind) {
+  closeOffers();
+  const site = targetSite(),
+    stamp = offerVersion;
+  if (current.offer || !site || !kind || !state.autofill || menu || editor.open)
+    return;
+  try {
+    const items = await request("matches", { ...site, kind });
+    if (
+      stamp !== offerVersion ||
+      targetSite()?.tab !== site.tab ||
+      !items ||
+      (Array.isArray(items) && !items.length)
+    )
+      return;
+    offerBox.innerHTML = "<p>Автозаполнение · " + esc(site.origin) + "</p>";
+    const apply = async (a, id) => {
+      if (
+        targetSite()?.tab !== site.tab ||
+        targetSite()?.origin !== site.origin
+      )
+        return;
+      try {
+        await request(a, { ...site, focused: true, id });
+        toast("Форма заполнена");
+      } catch (e) {
+        toast(e.message);
+      }
+    };
+    if (kind === "login")
+      for (const item of items)
+        addChoice("key-round", item.user, "Заполнить логин и пароль", () =>
+          apply("fillPass", item.id),
+        );
+    else
+      addChoice(
+        "user-round",
+        "Заполнить контактные данные",
+        "Только пустые поля",
+        () => apply("fillContact"),
+      );
+    placeOffers(innerWidth - 364, 96, 350);
+  } catch {}
+}
+function addressOffers(el) {
+  closeOffers();
+  const query = el.value.trim().toLowerCase();
+  if (!state.suggestions || !query || el !== document.activeElement) return;
+  const found = new Map();
+  function match(title, href, symbol) {
+    if (found.has(href)) return;
+    const name = title.toLowerCase(),
+      address = href.toLowerCase().replace(/^https?:\/\/(www\.)?/, "");
+    const rank = address.startsWith(query)
+      ? 0
+      : name.startsWith(query)
+        ? 1
+        : name.includes(query) || address.includes(query)
+          ? 2
+          : 3;
+    if (rank < 3) found.set(href, { title, href, rank, symbol });
+  }
+  for (const [title, href] of state.links) match(title, href, "globe");
+  for (const { title, url } of state.marks) match(title, url, "star");
+  for (const { title, url } of state.history) match(title, url, "history");
+  if (!found.size) return;
+  offerInput = el;
+  for (const x of [...found.values()]
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, 6)) {
+    addChoice(x.symbol, x.title, x.href, () => {
+      el.value = "";
+      navigate(x.href);
+    });
+    offerBox.lastChild.hrefValue = x.href;
+  }
+  const rect = el.form.getBoundingClientRect();
+  placeOffers(rect.left, rect.bottom + 6, rect.width);
+}
+for (const field of [url, $("#q")]) {
+  field.addEventListener("input", () => addressOffers(field));
+  field.addEventListener("blur", () => {
+    if (offerInput === field) closeOffers();
+  });
+  field.addEventListener("keydown", (e) => {
+    if (offerInput !== field || offerBox.hidden || e.isComposing) return;
+    const options = offerBox.children;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      selectedOffer =
+        selectedOffer < 0
+          ? e.key === "ArrowDown"
+            ? 0
+            : options.length - 1
+          : (selectedOffer +
+              (e.key === "ArrowDown" ? 1 : -1) +
+              options.length) %
+            options.length;
+      for (const [j, el] of Array.from(options).entries())
+        el.classList.toggle("highlight", j === selectedOffer);
+      options[selectedOffer].scrollIntoView({ block: "nearest" });
+    } else if (e.key === "Enter" && selectedOffer >= 0) {
+      e.preventDefault();
+      options[selectedOffer].click();
+    } else if (e.key === "Tab" && !e.shiftKey) {
+      e.preventDefault();
+      field.value = options[Math.max(0, selectedOffer)].hrefValue;
+      closeOffers();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeOffers();
+    }
+  });
+}
+window.addEventListener("resize", closeOffers);

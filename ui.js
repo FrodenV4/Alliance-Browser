@@ -1,0 +1,916 @@
+const $ = (s) => document.querySelector(s),
+  act = (a) => $('[data-a="' + a + '"]');
+const icon = (n) => (Object.hasOwn(icons, n) ? icons[n] : icons.globe);
+const esc = (s) =>
+  String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+const button = (a, i, label = "", hint = "") =>
+  '<button data-a="' +
+  a +
+  '">' +
+  (i ? icon(i) : "") +
+  label +
+  (hint ? "<small>" + hint + "</small>" : "") +
+  "</button>";
+document
+  .querySelectorAll("[data-i]")
+  .forEach((el) => el.insertAdjacentHTML("afterbegin", icon(el.dataset.i)));
+const engines = {
+  Google: "https://www.google.com/search?q=",
+  Bing: "https://www.bing.com/search?q=",
+  DuckDuckGo: "https://duckduckgo.com/?q=",
+};
+const themes = [
+  ["Сумерки", "#bca7ff", "none"],
+  ["Океан", "#84dafa", "hue-rotate(-46deg)"],
+  ["Рассвет", "#ffc3af", "hue-rotate(61deg)"],
+  ["Графит", "#dfddf0", "grayscale(1)"],
+  ["Мята", "#7bffcf", "hue-rotate(-92deg)"],
+  ["Сакура", "#ffaddc", "hue-rotate(32deg)"],
+];
+const state = {
+  engine: "Google",
+  theme: 0,
+  scene: 0,
+  accent: "",
+  shade: 0,
+  speed: 1,
+  compact: false,
+  autofill: true,
+  suggestions: true,
+  brand: true,
+  google: "",
+  clock: true,
+  motion: !matchMedia("(prefers-reduced-motion)").matches,
+  quick: true,
+  history: [],
+  marks: [],
+  links: [
+    ["YouTube", "https://www.youtube.com/", "Youtube"],
+    ["Telegram", "https://web.telegram.org/", "Telegram"],
+    ["GitHub", "https://github.com/", "Github"],
+    ["Discord", "https://discord.com/app", "Discord"],
+    ["Spotify", "https://open.spotify.com/", "Spotify"],
+  ],
+  ...JSON.parse(localStorage.alliance || "{}"),
+};
+const tabs = [],
+  closed = [],
+  downloads = [],
+  panel = $("aside"),
+  url = $("#url");
+let current,
+  menu = "",
+  timer,
+  drag;
+function save() {
+  localStorage.alliance = JSON.stringify(state);
+  window.dispatchEvent(new Event("alliance-save"));
+}
+function toast(msg) {
+  $("#toast").textContent = msg;
+  $("#toast").hidden = false;
+  clearTimeout(timer);
+  timer = setTimeout(() => ($("#toast").hidden = true), 2300);
+}
+function clock() {
+  const d = new Date();
+  $("#clock").innerHTML =
+    d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) +
+    "<small>" +
+    d.toLocaleDateString("ru-RU", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+    }) +
+    "</small>";
+}
+clock();
+setInterval(clock, 15000);
+function customize() {
+  const [, accent, filter] = themes[state.theme];
+  paint(state, accent);
+  $("canvas").style.filter = filter;
+  document.body.classList.toggle("still", !state.motion);
+  $("#clock").hidden = !state.clock;
+  $("#links").hidden = !state.quick;
+  act("engine").innerHTML = icon(state.engine);
+  act("engine").title = state.engine + " · Сменить поиск";
+  drawLinks();
+}
+customize();
+function address(s, onlyURL = false) {
+  s = s.trim();
+  if (!s) return "";
+  if (
+    /^(https?:\/\/|localhost[:/]|(\[[\da-f:]+\]|[^\s/:?#]+\.[^\s/:?#]+|localhost)([:/?#]|$))/i.test(
+      s,
+    )
+  ) {
+    try {
+      const u = new URL(
+        /^https?:\/\//i.test(s)
+          ? s
+          : (/^(localhost|127\.|\[::1\])/.test(s) ? "http://" : "https://") + s,
+      );
+      if (/^https?:$/.test(u.protocol) && !u.username && !u.password)
+        return u.href;
+    } catch {}
+  }
+  return onlyURL
+    ? ""
+    : engines[state.engine] +
+        encodeURIComponent(s) +
+        (state.engine === "Google" && state.google
+          ? "&authuser=" + encodeURIComponent(state.google)
+          : "");
+}
+function drawTabs() {
+  updateStrip();
+}
+function render() {
+  drawTabs();
+  refreshPasswordOffer();
+  const t = current,
+    v = t.view;
+  $("#home").hidden = !!t.url;
+  tabs.forEach((tab) => {
+    if (tab.view) tab.view.hidden = tab !== t || !tab.url || !!tab.err;
+  });
+  $("#error").hidden = !t.err;
+  if (t.err)
+    $("#error").innerHTML =
+      "<h2>Не удалось открыть страницу</h2><p>" +
+      esc(t.err) +
+      "</p>" +
+      button("reload", "", "Повторить");
+  if (document.activeElement !== url) url.value = t.url;
+  $("#security").innerHTML = icon(
+    !t.url
+      ? "crown"
+      : t.url.startsWith("https:")
+        ? "lock-keyhole"
+        : "triangle-alert",
+  );
+  act("star").classList.toggle(
+    "saved",
+    state.marks.some((m) => m.url === t.url),
+  );
+  act("star").disabled = !t.url;
+  act("back").disabled = !t.url;
+  act("next").disabled = !(t.ready && (t.url ? v.canGoForward() : true));
+  act("reload").innerHTML = icon(t.loading ? "x" : "rotate-cw");
+  act("reload").title = t.loading ? "Остановить" : "Обновить";
+  document.title = t.title + " — Alliance";
+}
+function select(t) {
+  hide();
+  document.activeElement.blur();
+  current = t;
+  render();
+  $(".tab.active").scrollIntoView({ block: "nearest" });
+  if (t.url && !t.err) t.view.focus();
+}
+function create(href = "", bg = false) {
+  const t = { title: "Новая вкладка", url: "" };
+  tabs.push(t);
+  if (!bg) select(t);
+  if (href) navigate(href, t);
+  else drawTabs();
+}
+function closeTab(j) {
+  const [t] = tabs.splice(j, 1);
+  if (t.url) {
+    closed.push(t.url);
+    if (closed.length > 30) closed.shift();
+  }
+  t.view?.remove();
+  if (!tabs.length) create();
+  else if (t === current) select(tabs[Math.min(j, tabs.length - 1)]);
+  else drawTabs();
+}
+function navigate(href, t = current) {
+  if (!/^https?:\/\//i.test(href)) return;
+  hide();
+  document.activeElement.blur();
+  const dest = new URL(href);
+  if (
+    state.google &&
+    dest.protocol === "https:" &&
+    [
+      "mail.google.com",
+      "drive.google.com",
+      "myaccount.google.com",
+      "calendar.google.com",
+      "docs.google.com",
+      "photos.google.com",
+      "meet.google.com",
+    ].includes(dest.hostname) &&
+    dest.pathname === "/" &&
+    !dest.search
+  )
+    dest.searchParams.set("authuser", state.google);
+  href = dest.href;
+  t.favicons = [];
+  t.iconRevision = 0;
+  t.url = href;
+  t.title = new URL(href).hostname;
+  t.err = "";
+  t.loading = true;
+  if (t.ready) {
+    t.view.setAudioMuted(false);
+    t.view.loadURL(href).catch(() => {});
+    render();
+    return;
+  }
+  t.view?.remove();
+  const v = (t.view = document.createElement("webview"));
+  v.partition = "persist:sites";
+  v.setAttribute("allowpopups", "");
+  const on = (name, fn) =>
+    v.addEventListener(name, (e) => {
+      if (t.view !== v || !tabs.includes(t)) return;
+      fn(e);
+      if (t === current) render();
+      else drawTabs();
+    });
+  v.addEventListener("ipc-message", (e) => {
+    if (e.channel === "alliance-field" && current === t && t.view === v)
+      offerFields(e.args[0]);
+  });
+  on("dom-ready", () => {
+    t.ready = true;
+    if (!t.url) v.setAudioMuted(true);
+    if (
+      t.url &&
+      t === current &&
+      !menu &&
+      document.activeElement === document.body
+    )
+      v.focus();
+  });
+  on("did-start-loading", () => {
+    if (t === current) closeOffers();
+    t.loading = true;
+    t.err = "";
+  });
+  on("did-stop-loading", () => {
+    t.loading = false;
+  });
+  function visited(e) {
+    if (!/^https?:/.test(e.url) || e.isMainFrame === false) return;
+    if (!t.url) {
+      t.previous = { url: e.url, title: new URL(e.url).hostname };
+      return;
+    }
+    t.url = e.url;
+    t.err = "";
+    t.title = new URL(e.url).hostname;
+    state.history = [
+      { url: t.url, title: t.title, time: Date.now() },
+      ...state.history.filter((m) => m.url !== t.url),
+    ].slice(0, 500);
+    save();
+  }
+  on("did-navigate", (e) => {
+    t.favicons = [];
+    t.iconRevision = 0;
+    visited(e);
+  });
+  on("page-favicon-updated", (e) => {
+    if (!t.url || !e.favicons?.length) return;
+    t.favicons = e.favicons.slice(0, 4);
+    t.iconRevision = (t.iconRevision || 0) + 1;
+  });
+  on("did-navigate-in-page", (e) => {
+    const old = t.title;
+    visited(e);
+    t.title = old;
+  });
+  on("page-title-updated", (e) => {
+    if (!t.url || !e.title || t.err) return;
+    t.title = e.title.slice(0, 250);
+    const m = state.history.find((m) => m.url === t.url);
+    if (m) {
+      m.title = t.title;
+      save();
+    }
+  });
+  on("did-fail-load", (e) => {
+    if (e.isMainFrame && e.errorCode !== -3 && t.url) {
+      t.err = e.errorDescription;
+      t.loading = false;
+    }
+  });
+  on("render-process-gone", () => {
+    t.ready = false;
+    t.err = "Процесс страницы завершился";
+  });
+  on("close", () => closeTab(tabs.indexOf(t)));
+  v.src = href;
+  $("#pages").append(v);
+  render();
+}
+function home() {
+  if (current.url) {
+    current.previous = { url: current.url, title: current.title };
+    if (current.ready) current.view.setAudioMuted(true);
+  }
+  Object.assign(current, {
+    url: "",
+    title: "Новая вкладка",
+    err: "",
+    loading: false,
+  });
+  $("#q").value = "";
+  select(current);
+}
+function bookmark() {
+  if (!current.url) return;
+  const j = state.marks.findIndex((m) => m.url === current.url);
+  if (j < 0) state.marks.unshift({ title: current.title, url: current.url });
+  else state.marks.splice(j, 1);
+  save();
+  render();
+  toast(j < 0 ? "Закладка добавлена" : "Закладка удалена");
+}
+function hide() {
+  closeOffers();
+  menu = "";
+  panel.hidden = true;
+  panel.innerHTML = "";
+  refreshPasswordOffer();
+}
+function show(name, title, html) {
+  menu = name;
+  refreshPasswordOffer();
+  panel.hidden = false;
+  panel.innerHTML =
+    '<div class="row"><h2>' +
+    title +
+    "</h2>" +
+    button("hide", "x") +
+    "</div>" +
+    html;
+  panel.scrollTop = 0;
+}
+function library(type) {
+  const list = state[type];
+  show(
+    type,
+    type === "marks" ? "Закладки" : "История",
+    list.length
+      ? '<input id="filter" placeholder="Поиск">' +
+          list
+            .map(
+              (m, j) =>
+                '<div class="row record" title="' +
+                esc(m.url) +
+                '">' +
+                button(
+                  "visit:" + j,
+                  null,
+                  "<span>" +
+                    esc(m.title) +
+                    "<small>" +
+                    esc(new URL(m.url).hostname) +
+                    (m.time
+                      ? " · " + new Date(m.time).toLocaleDateString("ru-RU")
+                      : "") +
+                    "</small></span>",
+                ) +
+                button("remove:" + j, "trash-2") +
+                "</div>",
+            )
+            .join("") +
+          (type === "history"
+            ? button("erase", "trash-2", "Очистить историю")
+            : "")
+      : "<p>Здесь пока пусто</p>",
+  );
+  if ($("#filter"))
+    $("#filter").oninput = (e) =>
+      panel
+        .querySelectorAll(".record")
+        .forEach(
+          (el) =>
+            (el.hidden = !(el.textContent + el.title)
+              .toLowerCase()
+              .includes(e.target.value.toLowerCase())),
+        );
+}
+function downloadList() {
+  show(
+    "downloads",
+    "Загрузки",
+    downloads
+      .map(
+        (d, j) =>
+          '<div class="row">' +
+          button(
+            "reveal:" + j,
+            d.status === "completed" ? "folder" : "download",
+            "<span>" +
+              esc(d.name) +
+              "<small>" +
+              {
+                completed: "Показать в папке",
+                cancelled: "Отменено",
+                interrupted: "Прервано",
+                progressing: (d.received / 1048576).toFixed(1) + " МБ",
+              }[d.status] +
+              "</small></span>",
+          ) +
+          (d.status === "progressing" ? button("cancel:" + j, "x") : "") +
+          "</div>",
+      )
+      .join("") || "<p>В этом сеансе загрузок нет</p>",
+  );
+}
+function settings() {
+  const pos = menu === "custom" ? panel.scrollTop : 0;
+  show(
+    "custom",
+    "Настройки",
+    '<p>Тема новой вкладки</p><div class="row">' +
+      themes
+        .map(
+          ([n, c], j) =>
+            '<button class="swatch ' +
+            (state.theme === j ? "selected" : "") +
+            '" title="' +
+            n +
+            '" data-a="theme:' +
+            j +
+            '" style="background:linear-gradient(155deg,#17192b,' +
+            c +
+            ')"></button>',
+        )
+        .join("") +
+      "</div><p>" +
+      themes[state.theme][0] +
+      "</p><hr>" +
+      sceneOptions() +
+      [
+        ["suggestions", "Подсказки при поиске"],
+        ["autofill", "Заполнение форм"],
+        ["compact", "Компактные вкладки"],
+        ["brand", "Логотип Alliance"],
+        ["motion", "Анимации"],
+        ["clock", "Часы и дата"],
+        ["quick", "Быстрые ссылки"],
+      ]
+        .map(([k, l]) =>
+          button("toggle:" + k, state[k] ? "check" : "square", l),
+        )
+        .join("") +
+      button("engine", "search", "Поиск", state.engine) +
+      "<hr>" +
+      button("clear", "trash-2", "Удалить cookie и кеш сайтов"),
+  );
+  panel.scrollTop = pos;
+}
+const editor = $("#linkEditor");
+editor.oncancel = (e) => e.preventDefault();
+let editedLinks;
+function edit(j) {
+  if (editor.open) return;
+  hide();
+  editedLinks = JSON.stringify(state.links);
+  const [name = "", href = ""] = state.links[j] || [];
+  $("#linkHeading").textContent = name ? "Изменить ссылку" : "Добавить ссылку";
+  $("#name").value = name;
+  $("#href").value = href;
+  $("#saveLink").dataset.a = "submit:" + j;
+  $("#removeLink").setAttribute("aria-pressed", "false");
+  $("#name").disabled = $("#href").disabled = false;
+  $("#removeLink").hidden = !name;
+  $("#removeLink").dataset.a = "delete:" + j;
+  $("#removeLink").innerHTML = icon("trash-2") + "Удалить";
+  editor.querySelector("p").hidden = true;
+  editor.showModal();
+  $("#name").focus();
+}
+function linkError(message) {
+  const msg = editor.querySelector("p");
+  msg.textContent = message;
+  msg.hidden = false;
+}
+function run(action) {
+  if (featureAction(action)) return;
+  const [a, arg] = action.split(":"),
+    j = Number(arg),
+    t = current,
+    v = t.view;
+  switch (a) {
+    case "tab":
+      select(tabs[j]);
+      break;
+    case "closeTab":
+      closeTab(j);
+      break;
+    case "new":
+      create();
+      url.focus();
+      break;
+    case "back":
+      if (t.ready && v.canGoBack()) v.goBack();
+      else home();
+      break;
+    case "next":
+      if (!t.url && t.previous) {
+        Object.assign(t, t.previous);
+        v.setAudioMuted(false);
+        select(t);
+      } else if (t.ready && v.canGoForward()) v.goForward();
+      break;
+    case "home":
+      home();
+      break;
+    case "reload":
+      if (t.err) navigate(t.url);
+      else if (!t.url) home();
+      else if (t.ready) t.loading ? v.stop() : v.reload();
+      break;
+    case "star":
+      bookmark();
+      break;
+    case "link":
+      navigate(state.links[j][1]);
+      break;
+    case "add":
+      edit(state.links.length);
+      break;
+    case "cancelLink":
+      editor.close();
+      break;
+    case "submit": {
+      if (editedLinks !== JSON.stringify(state.links))
+        return linkError(
+          "Список ссылок изменился. Отмените правку и откройте ссылку заново.",
+        );
+      if ($("#removeLink").getAttribute("aria-pressed") === "true") {
+        state.links.splice(j, 1);
+        save();
+        customize();
+        editor.close();
+        break;
+      }
+      const label = $("#name").value.trim(),
+        href = address($("#href").value, true);
+      if (!label || !href) return linkError("Укажите название и адрес сайта");
+      state.links[j] = [
+        label,
+        href,
+        state.links[j]?.[1] === href ? state.links[j][2] : null,
+      ];
+      save();
+      customize();
+      editor.close();
+      quickNodes.get(state.links[j]).scrollIntoView({
+        block: "nearest",
+        behavior: state.motion ? "smooth" : "instant",
+      });
+      break;
+    }
+    case "delete": {
+      const remove = $("#removeLink"),
+        marked = remove.getAttribute("aria-pressed") !== "true";
+      remove.setAttribute("aria-pressed", String(marked));
+      remove.innerHTML =
+        icon(marked ? "rotate-cw" : "trash-2") +
+        (marked ? "Вернуть ссылку" : "Удалить");
+      $("#name").disabled = $("#href").disabled = marked;
+      if (marked) linkError("При сохранении ссылка будет удалена.");
+      else editor.querySelector("p").hidden = true;
+      break;
+    }
+    case "menu":
+      show(
+        a,
+        "Alliance",
+        button("new", "plus", "Новая вкладка", "Ctrl+T") +
+          button("profile", "circle-user-round", "Профиль Google") +
+          button("vault", "key-round", "Пароли") +
+          button("contact", "user-round", "Автозаполнение") +
+          button("extensions", "puzzle", "Расширения") +
+          button("cloud", "cloud", "Синхронизация") +
+          button("updatesPanel", "refresh-cw", "Обновления") +
+          "<hr>" +
+          button("marks", "star", "Закладки") +
+          button("history", "history", "История", "Ctrl+H") +
+          button("downloads", "download", "Загрузки", "Ctrl+J") +
+          "<hr>" +
+          button("find", "search", "Найти на странице", "Ctrl+F") +
+          button("full", "maximize", "На весь экран", "F11") +
+          button("custom", "settings", "Настройки"),
+      );
+      break;
+    case "tabs":
+      show(
+        a,
+        "Вкладки",
+        tabs
+          .map((tab, i) =>
+            button(
+              "tab:" + i,
+              tab === t ? "check" : "globe",
+              "<span>" + esc(tab.title) + "</span>",
+            ),
+          )
+          .join("") +
+          (closed.length
+            ? button("restore", "history", "Вернуть закрытую", "Ctrl+Shift+T")
+            : ""),
+      );
+      break;
+    case "restore":
+      if (closed.length) create(closed.pop());
+      break;
+    case "custom":
+      settings();
+      break;
+    case "toggle":
+      state[arg] = !state[arg];
+      save();
+      customize();
+      settings();
+      break;
+    case "theme":
+      state.theme = j;
+      state.accent = "";
+      save();
+      customize();
+      settings();
+      break;
+    case "engine":
+      show(
+        a,
+        "Поисковая система",
+        Object.keys(engines)
+          .map((k) =>
+            button("choose:" + k, k === state.engine ? "check" : "globe", k),
+          )
+          .join(""),
+      );
+      break;
+    case "choose":
+      state.engine = arg;
+      save();
+      customize();
+      hide();
+      break;
+    case "history":
+    case "marks":
+      library(a);
+      break;
+    case "visit":
+      navigate(state[menu][j].url);
+      break;
+    case "remove":
+      state[menu].splice(j, 1);
+      save();
+      render();
+      library(menu);
+      break;
+    case "erase":
+    case "clear":
+      show(
+        a,
+        "Подтверждение",
+        "<p>" +
+          (a === "erase"
+            ? "Удалить всю историю посещений?"
+            : "После очистки потребуется заново войти на сайты.") +
+          "</p>" +
+          button("confirm", "trash-2", "Удалить") +
+          button("hide", "x", "Отмена"),
+      );
+      break;
+    case "confirm":
+      if (menu === "erase") {
+        state.history = [];
+        closed.length = 0;
+        save();
+        library("history");
+      } else {
+        desktop.control("clear");
+        hide();
+      }
+      break;
+    case "downloads":
+      downloadList();
+      break;
+    case "reveal":
+    case "cancel":
+      desktop.control(a, downloads[j].id);
+      break;
+    case "find":
+      if (!t.ready || !t.url) return toast("Сначала откройте сайт");
+      show(
+        a,
+        "Поиск на странице",
+        '<input placeholder="Введите текст и нажмите Enter">',
+      );
+      panel.querySelector("input").focus();
+      break;
+    case "hide":
+      if (menu === "find" && t.ready) v.stopFindInPage("clearSelection");
+      hide();
+      break;
+    default:
+      hide();
+      desktop.control(a);
+  }
+}
+document.addEventListener("click", (e) => {
+  const cmd = e.target.closest("[data-a]")?.dataset.a;
+  if (editor.open) {
+    if (cmd && editor.contains(e.target)) run(cmd);
+    return;
+  }
+  if (cmd && cmd === menu) return hide();
+  if (!panel.contains(e.target)) hide();
+  if (cmd) run(cmd);
+});
+window.addEventListener("blur", () => {
+  if (document.activeElement?.tagName === "WEBVIEW") hide();
+});
+panel.onkeydown = (e) => {
+  if (e.key === "Enter") {
+    if (menu === "edit") panel.querySelector(".primary").click();
+    if (menu === "find" && e.target.value)
+      current.view.findInPage(e.target.value, { forward: !e.shiftKey });
+  }
+};
+$("#links").oncontextmenu = (e) => {
+  const b = e.target.closest("button");
+  if (b?.dataset.a.startsWith("link:")) edit(+b.dataset.a.split(":")[1]);
+};
+$("#tabs").onauxclick = (e) => {
+  const b = e.target.closest(".tab");
+  if (e.button === 1 && b) closeTab(+b.dataset.a.split(":")[1]);
+};
+$("#tabs").onwheel = (e) => ($("#tabs").scrollLeft += e.deltaY);
+for (const id of ["bar", "search"])
+  $("#" + id).onsubmit = (e) => {
+    e.preventDefault();
+    const el = e.target.querySelector("input"),
+      href = address(el.value);
+    if (href) {
+      el.value = "";
+      navigate(href);
+    }
+  };
+url.onfocus = () => url.select();
+url.onblur = () => (url.value = current.url);
+desktop.listen((kind, data, bg) => {
+  if (kind === "vault-offer") {
+    const tab = tabs.find(
+      (t) => t.ready && t.view?.getWebContentsId() === data.tab,
+    );
+    if (tab) {
+      tab.offer = data;
+      closeOffers();
+      refreshPasswordOffer();
+    }
+    return;
+  }
+  if (kind === "vault-dismiss") {
+    for (const t of tabs) if (t.offer?.token === data) t.offer = null;
+    refreshPasswordOffer();
+    return;
+  }
+  if (kind === "open") create(data, bg);
+  if (kind === "query")
+    create(
+      engines[state.engine] +
+        encodeURIComponent(data) +
+        (state.engine === "Google" && state.google
+          ? "&authuser=" + encodeURIComponent(state.google)
+          : ""),
+    );
+  if (kind === "max") act("max").innerHTML = icon(data ? "copy" : "square");
+  if (kind === "cleared") {
+    savedIcons.clear();
+    siteIcons.clear();
+    faviconCache.clear();
+    localStorage.removeItem("linkIcons");
+    toast("Данные сайтов удалены");
+  }
+  if (kind === "notice") toast(data);
+  if (kind === "download") {
+    const i = downloads.findIndex((d) => d.id === data.id);
+    if (i < 0) downloads.unshift(data);
+    else downloads[i] = data;
+    if (menu === "downloads") downloadList();
+    else if (data.status === "completed") toast("Загрузка завершена");
+  }
+  if (kind !== "key" || editor.open) return;
+  const cmd = {
+    "Ctrl+T": "new",
+    "Ctrl+Shift+T": "restore",
+    "Ctrl+W": "closeTab:" + tabs.indexOf(current),
+    "Ctrl+R": "reload",
+    "Ctrl+D": "star",
+    "Ctrl+J": "downloads",
+    "Ctrl+H": "history",
+    "Ctrl+F": "find",
+    "Alt+Home": "home",
+    "Alt+ArrowLeft": "back",
+    "Alt+ArrowRight": "next",
+    F5: "reload",
+    F11: "full",
+  }[data];
+  if (cmd) return run(cmd);
+  if (data === "Escape") {
+    if (!$("#passwordOffer").hidden) {
+      $("#declineOffer").click();
+      return;
+    }
+    if (!$("#suggest").hidden) {
+      closeOffers();
+      return;
+    }
+    if (menu) return run("hide");
+    url.blur();
+    desktop.control("escape");
+  }
+  if (["Ctrl+L", "Ctrl+K"].includes(data)) {
+    hide();
+    url.focus();
+    url.select();
+  }
+  if (data.endsWith("Tab"))
+    select(
+      tabs[
+        (tabs.indexOf(current) +
+          (data.includes("Shift") ? -1 : 1) +
+          tabs.length) %
+          tabs.length
+      ],
+    );
+  if (/^Ctrl\+[1-9]$/.test(data))
+    select(
+      tabs[data === "Ctrl+9" ? tabs.length - 1 : +data.at(-1) - 1] || current,
+    );
+  if (
+    current.ready &&
+    current.url &&
+    ["Ctrl+0", "Ctrl+Equal", "Ctrl+Minus"].includes(data)
+  ) {
+    const v = current.view,
+      z =
+        data === "Ctrl+0"
+          ? 1
+          : Math.max(
+              0.3,
+              Math.min(
+                3,
+                v.getZoomFactor() + (data === "Ctrl+Equal" ? 0.1 : -0.1),
+              ),
+            );
+    v.setZoomFactor(z);
+    toast(Math.round(z * 100) + " %");
+  }
+});
+create();
+
+function refreshPasswordOffer() {
+  const box = $("#passwordOffer"),
+    offer = current?.offer;
+  box.hidden =
+    !offer ||
+    !!menu ||
+    !current.url.startsWith(offer.origin + "/") ||
+    !!current.err;
+  if (box.hidden || box.dataset.token === offer.token) return;
+  box.dataset.token = offer.token;
+  $("#offerTitle").textContent = offer.update
+    ? "Обновить пароль?"
+    : "Сохранить пароль?";
+  $("#offerSite").textContent = offer.origin;
+  $("#offerUser").textContent = offer.user;
+  $("#acceptOffer").textContent = offer.update ? "Обновить" : "Сохранить";
+  for (const action of ["acceptOffer", "declineOffer"]) {
+    $("#" + action).onclick = async (event) => {
+      event.stopPropagation();
+      if (
+        (!event.isTrusted && action === "acceptOffer") ||
+        offer !== current.offer
+      )
+        return;
+      box.hidden = true;
+      try {
+        await request(action, { tab: offer.tab, token: offer.token });
+        if (action === "acceptOffer")
+          toast(offer.update ? "Пароль обновлён" : "Пароль сохранён");
+      } catch (e) {
+        toast(e.message);
+      }
+    };
+  }
+}

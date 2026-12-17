@@ -1,0 +1,15 @@
+node_modules/
+dist/
+preview*.jpg
+
+
+.env*
+*.pem
+!publisher.pem
+*.key
+*.pfx
+*.bin
+features.json
+Alliance-sync/
+*.zip
+*.exe
