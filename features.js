@@ -436,40 +436,93 @@ async function offerFields(kind) {
     placeOffers(innerWidth - 364, 96, 350);
   } catch {}
 }
+const choicePool = [];
+let indexRevision = -1,
+  indexLinks,
+  indexHistory,
+  indexMarks,
+  searchEntries = [];
 function addressOffers(el) {
-  closeOffers();
   const query = el.value.trim().toLowerCase();
-  if (!state.suggestions || !query || el !== document.activeElement) return;
-  const found = new Map();
-  function match(title, href, symbol) {
-    if (found.has(href)) return;
-    const name = title.toLowerCase(),
-      address = href.toLowerCase().replace(/^https?:\/\/(www\.)?/, "");
-    const rank = address.startsWith(query)
+  if (!state.suggestions || !query || el !== document.activeElement)
+    return closeOffers();
+  if (
+    indexRevision !== searchRevision ||
+    indexLinks !== state.links ||
+    indexHistory !== state.history ||
+    indexMarks !== state.marks
+  ) {
+    searchEntries = [];
+    function add(title, href, symbol) {
+      searchEntries.push({
+        title,
+        href,
+        symbol,
+        name: title.toLowerCase(),
+        address: href.toLowerCase().replace(/^https?:\/\/(www\.)?/, ""),
+      });
+    }
+    for (const [title, href] of state.links) add(title, href, "globe");
+    for (const m of state.marks) add(m.title, m.url, "star");
+    for (const m of state.history) add(m.title, m.url, "history");
+    indexRevision = searchRevision;
+    indexLinks = state.links;
+    indexHistory = state.history;
+    indexMarks = state.marks;
+  }
+  const buckets = [[], [], []],
+    seen = new Set();
+  for (const x of searchEntries) {
+    const rank = x.address.startsWith(query)
       ? 0
-      : name.startsWith(query)
+      : x.name.startsWith(query)
         ? 1
-        : name.includes(query) || address.includes(query)
+        : x.name.includes(query) || x.address.includes(query)
           ? 2
-          : 3;
-    if (rank < 3) found.set(href, { title, href, rank, symbol });
+          : -1;
+    if (rank < 0 || seen.has(x.href)) continue;
+    seen.add(x.href);
+    if (buckets[rank].length < 6) buckets[rank].push(x);
+    if (buckets[0].length === 6) break;
   }
-  for (const [title, href] of state.links) match(title, href, "globe");
-  for (const { title, url } of state.marks) match(title, url, "star");
-  for (const { title, url } of state.history) match(title, url, "history");
-  if (!found.size) return;
+  if (!seen.size) return closeOffers();
+  const first = offerInput !== el;
+  const rect = first ? el.form.getBoundingClientRect() : null;
+  if (first) closeOffers();
   offerInput = el;
-  for (const x of [...found.values()]
-    .sort((a, b) => a.rank - b.rank)
-    .slice(0, 6)) {
-    addChoice(x.symbol, x.title, x.href, () => {
-      el.value = "";
-      navigate(x.href);
-    });
-    offerBox.lastChild.hrefValue = x.href;
+  if (selectedOffer >= 0)
+    offerBox.children[selectedOffer]?.classList.remove("highlight");
+  selectedOffer = -1;
+  const matches = buckets.flat().slice(0, 6);
+  for (const [i, x] of matches.entries()) {
+    let node = choicePool[i];
+    if (!node) {
+      node = choicePool[i] = document.createElement("button");
+      node.setAttribute("role", "option");
+      node.onclick = () => {
+        const field = offerInput;
+        closeOffers();
+        field.value = "";
+        navigate(node.hrefValue);
+      };
+    }
+    if (node.match !== x) {
+      node.match = x;
+      node.hrefValue = x.href;
+      node.innerHTML =
+        icon(x.symbol) +
+        "<span>" +
+        esc(x.title) +
+        "<small>" +
+        esc(x.href) +
+        "</small></span>";
+    }
+    if (!node.isConnected) offerBox.append(node);
   }
-  const rect = el.form.getBoundingClientRect();
-  placeOffers(rect.left, rect.bottom + 6, rect.width);
+  while (offerBox.childElementCount > matches.length)
+    offerBox.lastChild.remove();
+  if (first) placeOffers(rect.left, rect.bottom + 6, rect.width);
+  else offerBox.scrollTop = 0;
 }
 for (const field of [url, $("#q")]) {
   field.addEventListener("input", () => addressOffers(field));

@@ -461,3 +461,7 @@ aside .contact {
 #passwordOffer button:hover {
   filter: brightness(1.15);
 }
+
+#home {
+  background: linear-gradient(#0d112e, #574388 62%, #101127);
+}

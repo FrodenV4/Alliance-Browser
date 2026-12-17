@@ -1,7 +1,6 @@
 // Deterministic landscape. Each successive ridge adds finer terrain and nearer trees.
-function drawSky(scene = 0) {
-  const c = document.querySelector("canvas"),
-    g = c.getContext("2d");
+function drawSky(scene = 0, c = document.querySelector("canvas")) {
+  const g = c.getContext("2d");
   const w = 2000,
     h = 1200;
   c.width = w;
@@ -198,4 +197,61 @@ function drawSky(scene = 0) {
   }
   g.fillStyle = grad(940, 1200, "#08091d00", "#07091acf");
   g.fillRect(0, 940, w, 260);
+}
+
+if (typeof document === "undefined") {
+  self.onmessage = ({ data: scene }) => {
+    const surface = new OffscreenCanvas(2000, 1200);
+    drawSky(scene, surface);
+    const bitmap = surface.transferToImageBitmap();
+    self.postMessage(bitmap, [bitmap]);
+  };
+} else {
+  // Keep landscape generation off the UI thread. Superseded jobs are cancelled.
+  let worker = null,
+    requested = -1,
+    painted = -1;
+  window.showLandscape = function (scene) {
+    requested = scene;
+    worker?.terminate();
+    worker = null;
+    if (
+      document.hidden ||
+      document.getElementById("home").hidden ||
+      painted === scene
+    )
+      return;
+    const canvas = document.querySelector("canvas");
+    const fallback = () => {
+      worker?.terminate();
+      worker = null;
+      drawSky(scene);
+      painted = scene;
+    };
+    try {
+      const job = (worker = new Worker("sky.js"));
+      job.onmessage = ({ data }) => {
+        if (job !== worker) {
+          data.close();
+          return;
+        }
+        canvas.width = data.width;
+        canvas.height = data.height;
+        canvas.getContext("2d").drawImage(data, 0, 0);
+        data.close();
+        job.terminate();
+        worker = null;
+        painted = scene;
+      };
+      job.onerror = () => {
+        if (job === worker) fallback();
+      };
+      job.postMessage(scene);
+    } catch {
+      fallback();
+    }
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (requested >= 0) showLandscape(requested);
+  });
 }

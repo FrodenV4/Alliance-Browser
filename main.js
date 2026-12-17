@@ -94,7 +94,14 @@ app.whenReady().then(async () => {
       });
     downloads.set(id, item);
     report("progressing");
-    item.on("updated", (_, state) => report(state));
+    let lastReport = 0;
+    item.on("updated", (_, state) => {
+      const time = performance.now();
+      if (state !== "progressing" || time - lastReport >= 150) {
+        lastReport = time;
+        report(state);
+      }
+    });
     item.once("done", (_, state) => {
       downloads.set(id, item.getSavePath());
       report(state);

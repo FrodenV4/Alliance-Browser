@@ -19,7 +19,7 @@ function paint(p, accent) {
   act("profile").title = p.google || "Профиль Google";
   if (sceneShown === p.scene) return;
   sceneShown = p.scene;
-  drawSky(p.scene);
+  showLandscape(p.scene);
   home.dataset.scene = p.scene;
   const weather = $("#weather");
   weather.replaceChildren();
@@ -175,8 +175,22 @@ async function paintIcon(el, href, sources = [], brand) {
     return;
   }
 }
-function updateStrip() {
+let activeNode;
+function updateStrip(changed) {
   const strip = $("#tabs");
+  if (activeNode !== current?.node) {
+    activeNode?.classList.remove("active");
+    activeNode = null;
+  }
+  if (
+    changed?.node &&
+    strip.children.length === tabs.length &&
+    changed.node.parentNode === strip
+  ) {
+    updateTab(changed);
+    if (current?.node !== activeNode && changed !== current) updateTab(current);
+    return;
+  }
   const live = new Set(tabs.map((t) => t.node));
   if (drag && (!tabs.includes(drag.t) || tabs.length !== drag.count))
     endDrag(false);
@@ -191,31 +205,38 @@ function updateStrip() {
     const node = t.node;
     if (strip.children[j] !== node)
       strip.insertBefore(node, strip.children[j] || null);
-    node.dataset.a = "tab:" + j;
-    node.querySelector("button").dataset.a = "closeTab:" + j;
-    if (node.title !== t.title) {
-      node.title = t.title;
-      node.querySelector("span").textContent = t.title;
+    if (node.dataset.a !== "tab:" + j) {
+      node.dataset.a = "tab:" + j;
+      node.querySelector("button").dataset.a = "closeTab:" + j;
     }
-    node.classList.toggle("active", t === current);
-    node.classList.toggle("loading", !!t.loading);
-    const symbol = t.url ? "globe" : "crown";
-    const key = t.url
-      ? new URL(t.url).origin + "|" + (t.view ? t.iconRevision || 0 : "pending")
-      : "home";
-    if (node.dataset.icon !== key) {
-      node.dataset.icon = key;
-      node.firstChild.iconToken = null;
-      node.firstChild.innerHTML = icon(symbol);
-      if (t.url && t.view) paintIcon(node.firstChild, t.url, t.favicons);
-      else if (t.url) {
-        const host = new URL(t.url);
-        const brand = staticBrand(host.hostname);
-        if (brand) node.firstChild.innerHTML = icon(brand);
-        else if (savedIcons.has(host.origin)) paintIcon(node.firstChild, t.url);
-      }
-    }
+    updateTab(t);
   });
+}
+function updateTab(t) {
+  const node = t.node;
+  if (t === current) activeNode = node;
+  if (node.title !== t.title) {
+    node.title = t.title;
+    node.querySelector("span").textContent = t.title;
+  }
+  node.classList.toggle("active", t === current);
+  node.classList.toggle("loading", !!t.loading);
+  const symbol = t.url ? "globe" : "crown";
+  const key = t.url
+    ? new URL(t.url).origin + "|" + (t.view ? t.iconRevision || 0 : "pending")
+    : "home";
+  if (node.dataset.icon !== key) {
+    node.dataset.icon = key;
+    node.firstChild.iconToken = null;
+    node.firstChild.innerHTML = icon(symbol);
+    if (t.url && t.view) paintIcon(node.firstChild, t.url, t.favicons);
+    else if (t.url) {
+      const host = new URL(t.url);
+      const brand = staticBrand(host.hostname);
+      if (brand) node.firstChild.innerHTML = icon(brand);
+      else if (savedIcons.has(host.origin)) paintIcon(node.firstChild, t.url);
+    }
+  }
 }
 function endDrag(commit) {
   const d = drag;
@@ -238,6 +259,7 @@ function endDrag(commit) {
     tabs.splice(d.from, 1);
     tabs.splice(d.to, 0, d.t);
     updateStrip();
+    scheduleSession();
     if (state.motion)
       for (const [el, left] of rects) {
         const dx = left - el.getBoundingClientRect().left;
@@ -257,6 +279,7 @@ function moveStrip() {
   if (!d || !d.moving) return;
   const bounds = strip.getBoundingClientRect();
   const scroll = d.x < bounds.left + 24 ? -9 : d.x > bounds.right - 24 ? 9 : 0;
+  const prevScroll = strip.scrollLeft;
   if (scroll) strip.scrollLeft += scroll;
   const dx = Math.max(
     -d.from * d.width,
@@ -265,19 +288,23 @@ function moveStrip() {
       d.x - d.start + strip.scrollLeft - d.scroll,
     ),
   );
-  d.to = d.from + Math.round(dx / d.width);
-  tabs.forEach(({ node }, i) => {
-    const offset =
-      i === d.from
-        ? dx
-        : i > d.from && i <= d.to
+  const next = d.from + Math.round(dx / d.width);
+  d.t.node.style.transform = "translate3d(" + dx + "px,0,0)";
+  if (next !== d.to) {
+    for (let i = Math.min(d.to, next); i <= Math.max(d.to, next); i++) {
+      if (i === d.from) continue;
+      const delta =
+        i > d.from && i <= next
           ? -d.width
-          : i < d.from && i >= d.to
+          : i < d.from && i >= next
             ? d.width
             : 0;
-    node.style.transform = "translate3d(" + offset + "px,0,0)";
-  });
-  d.frame = scroll ? requestAnimationFrame(moveStrip) : null;
+      tabs[i].node.style.transform = "translate3d(" + delta + "px,0,0)";
+    }
+    d.to = next;
+  }
+  d.frame =
+    prevScroll !== strip.scrollLeft ? requestAnimationFrame(moveStrip) : null;
 }
 document.addEventListener("DOMContentLoaded", () => {
   const strip = $("#tabs");
@@ -567,6 +594,8 @@ function closeOffers() {
   selectedOffer = -1;
   offerInput = null;
   const box = document.getElementById("suggest");
-  box.hidden = true;
-  box.replaceChildren();
+  if (!box.hidden) {
+    box.hidden = true;
+    box.replaceChildren();
+  }
 }

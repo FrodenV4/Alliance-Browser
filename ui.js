@@ -66,7 +66,24 @@ let current,
   menu = "",
   timer,
   drag;
+let historyTimer,
+  searchRevision = 0;
+function flushHistory() {
+  if (!historyTimer) return;
+  clearTimeout(historyTimer);
+  historyTimer = 0;
+  localStorage.alliance = JSON.stringify(state);
+}
+function historyChanged() {
+  searchRevision++;
+  if (!historyTimer) historyTimer = setTimeout(flushHistory, 400);
+}
+window.addEventListener("pagehide", flushHistory);
+window.addEventListener("beforeunload", flushHistory);
 function save() {
+  clearTimeout(historyTimer);
+  historyTimer = 0;
+  searchRevision++;
   localStorage.alliance = JSON.stringify(state);
   window.dispatchEvent(new Event("alliance-save"));
 }
@@ -88,20 +105,39 @@ function clock() {
     }) +
     "</small>";
 }
-clock();
-setInterval(clock, 15000);
+let clockTimer;
+function syncClock() {
+  clearTimeout(clockTimer);
+  if (document.hidden || !state.clock || $("#home").hidden) return;
+  clock();
+  clockTimer = setTimeout(syncClock, 60020 - (Date.now() % 60000));
+}
+document.addEventListener("visibilitychange", syncClock);
 function customize() {
   const [, accent, filter] = themes[state.theme];
   paint(state, accent);
   $("canvas").style.filter = filter;
   document.body.classList.toggle("still", !state.motion);
-  $("#clock").hidden = !state.clock;
+  if ($("#clock").hidden === state.clock) {
+    $("#clock").hidden = !state.clock;
+    syncClock();
+  }
   $("#links").hidden = !state.quick;
-  act("engine").innerHTML = icon(state.engine);
+  if (act("engine").dataset.engine !== state.engine) {
+    act("engine").innerHTML = icon(state.engine);
+    act("engine").dataset.engine = state.engine;
+  }
   act("engine").title = state.engine + " · Сменить поиск";
-  drawLinks();
+  if (
+    !lastLinks ||
+    lastLinks.length !== state.links.length ||
+    lastLinks.some((l, i) => l !== state.links[i])
+  ) {
+    drawLinks();
+    lastLinks = state.links.slice();
+  }
 }
-customize();
+let lastLinks;
 function address(s, onlyURL = false) {
   s = s.trim();
   if (!s) return "";
@@ -128,44 +164,67 @@ function address(s, onlyURL = false) {
           ? "&authuser=" + encodeURIComponent(state.google)
           : "");
 }
-function drawTabs() {
+function drawTabs(changed = current) {
   scheduleSession();
-  updateStrip();
+  updateStrip(changed);
 }
+let shownView;
+const toolbar = {
+  home: $("#home"),
+  back: act("back"),
+  next: act("next"),
+  star: act("star"),
+  security: $("#security"),
+  reload: act("reload"),
+};
 function render() {
   drawTabs();
   refreshPasswordOffer();
   const t = current,
     v = t.view;
-  $("#home").hidden = !!t.url;
-  tabs.forEach((tab) => {
-    if (tab.view) tab.view.hidden = tab !== t || !tab.url || !!tab.err;
-  });
-  $("#error").hidden = !t.err;
+  if (toolbar.home.hidden !== !!t.url) {
+    toolbar.home.hidden = !!t.url;
+    if (sceneShown >= 0) showLandscape(state.scene);
+    syncClock();
+  }
+  const visible = t.url && !t.err ? v : null;
+  if (shownView !== visible) {
+    if (shownView) shownView.hidden = true;
+    if (visible) visible.hidden = false;
+    shownView = visible;
+  }
+  if ($("#error").hidden !== !t.err) $("#error").hidden = !t.err;
   if (t.err)
     $("#error").innerHTML =
       "<h2>Не удалось открыть страницу</h2><p>" +
       esc(t.err) +
       "</p>" +
       button("reload", "", "Повторить");
-  if (document.activeElement !== url) url.value = t.url;
-  $("#security").innerHTML = icon(
-    !t.url
-      ? "crown"
-      : t.url.startsWith("https:")
-        ? "lock-keyhole"
-        : "triangle-alert",
-  );
-  act("star").classList.toggle(
+  if (document.activeElement !== url && url.value !== t.url) url.value = t.url;
+  const symbol = !t.url
+    ? "crown"
+    : t.url.startsWith("https:")
+      ? "lock-keyhole"
+      : "triangle-alert";
+  if (toolbar.symbol !== symbol) {
+    toolbar.symbol = symbol;
+    toolbar.security.innerHTML = icon(symbol);
+  }
+  toolbar.star.classList.toggle(
     "saved",
-    state.marks.some((m) => m.url === t.url),
+    !!t.url && state.marks.some((m) => m.url === t.url),
   );
-  act("star").disabled = !t.url;
-  act("back").disabled = !t.url;
-  act("next").disabled = !(t.ready && (t.url ? v.canGoForward() : true));
-  act("reload").innerHTML = icon(t.loading ? "x" : "rotate-cw");
-  act("reload").title = t.loading ? "Остановить" : "Обновить";
-  document.title = t.title + " — Alliance";
+  if (toolbar.star.disabled !== !t.url) toolbar.star.disabled = !t.url;
+  if (toolbar.back.disabled !== !t.url) toolbar.back.disabled = !t.url;
+  const forward = !!t.ready && (!t.url || t.forward);
+  if (toolbar.next.disabled !== !forward) toolbar.next.disabled = !forward;
+  if (toolbar.loading !== !!t.loading) {
+    toolbar.loading = !!t.loading;
+    toolbar.reload.innerHTML = icon(t.loading ? "x" : "rotate-cw");
+    toolbar.reload.title = t.loading ? "Остановить" : "Обновить";
+  }
+  if (document.title !== t.title + " — Alliance")
+    document.title = t.title + " — Alliance";
 }
 function select(t) {
   hide();
@@ -173,7 +232,7 @@ function select(t) {
   current = t;
   if (t.url && !t.view) navigate(t.url, t, true);
   else render();
-  $(".tab.active").scrollIntoView({ block: "nearest" });
+  t.node.scrollIntoView({ block: "nearest", inline: "nearest" });
   if (t.url && !t.err) t.view.focus();
 }
 function create(href = "", bg = false) {
@@ -181,7 +240,7 @@ function create(href = "", bg = false) {
   tabs.push(t);
   if (!bg) select(t);
   if (href) navigate(href, t);
-  else drawTabs();
+  else if (bg) drawTabs(t);
 }
 function closeTab(j) {
   const [t] = tabs.splice(j, 1);
@@ -224,21 +283,41 @@ function navigate(href, t = current, restoring = false) {
   t.err = "";
   t.loading = true;
   if (t.ready) {
+    t.forward = false;
     t.view.setAudioMuted(false);
     t.view.loadURL(href).catch(() => {});
     render();
     return;
   }
+  t.forward = false;
   t.view?.remove();
   const v = (t.view = document.createElement("webview"));
+  v.hidden = t !== current;
   v.partition = "persist:sites";
   v.setAttribute("allowpopups", "");
   const on = (name, fn) =>
     v.addEventListener(name, (e) => {
       if (t.view !== v || !tabs.includes(t)) return;
       fn(e);
-      if (t === current) render();
-      else drawTabs();
+      if (!tabs.includes(t)) return;
+      if (
+        t.ready &&
+        [
+          "did-navigate",
+          "did-navigate-in-page",
+          "did-stop-loading",
+          "dom-ready",
+        ].includes(name)
+      )
+        t.forward = v.canGoForward();
+      if (name === "page-favicon-updated" || name === "page-title-updated") {
+        updateTab(t);
+        if (name === "page-title-updated") {
+          if (t === current) document.title = t.title + " — Alliance";
+          scheduleSession();
+        }
+      } else if (t === current) render();
+      else drawTabs(t);
     });
   v.addEventListener("ipc-message", (e) => {
     if (e.channel === "alliance-field" && current === t && t.view === v)
@@ -276,7 +355,7 @@ function navigate(href, t = current, restoring = false) {
       { url: t.url, title: t.title, time: Date.now() },
       ...state.history.filter((m) => m.url !== t.url),
     ].slice(0, 500);
-    save();
+    historyChanged();
   }
   on("did-navigate", (e) => {
     t.favicons = [];
@@ -297,9 +376,9 @@ function navigate(href, t = current, restoring = false) {
     if (!t.url || !e.title || t.err) return;
     t.title = e.title.slice(0, 250);
     const m = state.history.find((m) => m.url === t.url);
-    if (m) {
+    if (m && m.title !== t.title) {
       m.title = t.title;
-      save();
+      historyChanged();
     }
   });
   on("did-fail-load", (e) => {
@@ -315,7 +394,8 @@ function navigate(href, t = current, restoring = false) {
   on("close", () => closeTab(tabs.indexOf(t)));
   v.src = href;
   $("#pages").append(v);
-  render();
+  if (t === current) render();
+  else drawTabs(t);
 }
 function home() {
   if (current.url) {
@@ -342,6 +422,7 @@ function bookmark() {
 }
 function hide() {
   closeOffers();
+  if (!menu) return;
   menu = "";
   panel.hidden = true;
   panel.innerHTML = "";
@@ -1022,6 +1103,8 @@ function launchTabs() {
 window.addEventListener("beforeunload", writeSession);
 window.addEventListener("pagehide", writeSession);
 launchTabs();
+customize();
+syncClock();
 
 function refreshPasswordOffer() {
   const box = $("#passwordOffer"),
