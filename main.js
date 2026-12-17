@@ -100,6 +100,34 @@ app.whenReady().then(async () => {
       report(state);
     });
   });
+  // Chromium may consume WM_XBUTTONUP before Windows emits WM_APPCOMMAND.
+  // Coalesce only duplicate signals from different paths, never two raw clicks.
+  let lastSide;
+  function side(button, source) {
+    if (button !== 1 && button !== 2) return;
+    const now = performance.now();
+    if (
+      lastSide?.button === button &&
+      now - lastSide.time < 120 &&
+      !lastSide.sources.has(source)
+    ) {
+      lastSide.sources.add(source);
+      return;
+    }
+    lastSide = { button, time: now, sources: new Set([source]) };
+    send("navigate-history", button === 1 ? "back" : "next");
+  }
+  if (process.platform === "win32")
+    win.hookWindowMessage(0x020c, (w) => side(w.readUInt16LE(2), "windows"));
+  win.on("app-command", (event, command) => {
+    if (command !== "browser-backward" && command !== "browser-forward") return;
+    event.preventDefault();
+    side(command === "browser-backward" ? 1 : 2, "command");
+  });
+  ipcMain.on("side-button", (e, button) => {
+    if (e.sender === host || e.sender.hostWebContents === host)
+      side(button, "renderer");
+  });
   function shortcuts(wc) {
     wc.on("before-input-event", (event, k) => {
       if (k.type !== "keyDown") return;

@@ -129,6 +129,7 @@ function address(s, onlyURL = false) {
           : "");
 }
 function drawTabs() {
+  scheduleSession();
   updateStrip();
 }
 function render() {
@@ -170,7 +171,8 @@ function select(t) {
   hide();
   document.activeElement.blur();
   current = t;
-  render();
+  if (t.url && !t.view) navigate(t.url, t, true);
+  else render();
   $(".tab.active").scrollIntoView({ block: "nearest" });
   if (t.url && !t.err) t.view.focus();
 }
@@ -192,12 +194,13 @@ function closeTab(j) {
   else if (t === current) select(tabs[Math.min(j, tabs.length - 1)]);
   else drawTabs();
 }
-function navigate(href, t = current) {
+function navigate(href, t = current, restoring = false) {
   if (!/^https?:\/\//i.test(href)) return;
   hide();
   document.activeElement.blur();
   const dest = new URL(href);
   if (
+    !restoring &&
     state.google &&
     dest.protocol === "https:" &&
     [
@@ -217,7 +220,7 @@ function navigate(href, t = current) {
   t.favicons = [];
   t.iconRevision = 0;
   t.url = href;
-  t.title = new URL(href).hostname;
+  if (!restoring) t.title = new URL(href).hostname;
   t.err = "";
   t.loading = true;
   if (t.ready) {
@@ -435,7 +438,8 @@ function settings() {
   show(
     "custom",
     "Настройки",
-    '<p>Тема новой вкладки</p><div class="row">' +
+    startupOptions() +
+      '<p>Тема новой вкладки</p><div class="row">' +
       themes
         .map(
           ([n, c], j) =>
@@ -630,6 +634,27 @@ function run(action) {
     case "restore":
       if (closed.length) create(closed.pop());
       break;
+    case "startup":
+      if (arg === "site") {
+        showStartSite();
+        break;
+      }
+      setStartup(arg);
+      settings();
+      break;
+    case "startCurrent":
+      $("#startSite").value = current.url;
+      break;
+    case "startSave": {
+      const href = address($("#startSite").value, true);
+      if (!href) {
+        toast("Введите адрес сайта");
+        break;
+      }
+      setStartup("site", href);
+      settings();
+      break;
+    }
     case "custom":
       settings();
       break;
@@ -768,6 +793,10 @@ for (const id of ["bar", "search"])
 url.onfocus = () => url.select();
 url.onblur = () => (url.value = current.url);
 desktop.listen((kind, data, bg) => {
+  if (kind === "navigate-history") {
+    if (!editor.open && !act(data).disabled) act(data).click();
+    return;
+  }
   if (kind === "vault-offer") {
     const tab = tabs.find(
       (t) => t.ready && t.view?.getWebContentsId() === data.tab,
@@ -877,7 +906,122 @@ desktop.listen((kind, data, bg) => {
     toast(Math.round(z * 100) + " %");
   }
 });
-create();
+const startupModes = {
+  resume: "Продолжить прошлый сеанс",
+  blank: "Открывать новую вкладку",
+  site: "Открывать заданный сайт",
+};
+let startup = Object.hasOwn(startupModes, localStorage.startupMode)
+  ? localStorage.startupMode
+  : "resume";
+let sessionTimer,
+  sessionWarning = false;
+function startupOptions() {
+  return (
+    '<p>При запуске Alliance</p><div class="group" role="group" aria-label="При запуске Alliance">' +
+    Object.entries(startupModes)
+      .map(([key, label]) =>
+        button("startup:" + key, startup === key ? "check" : "square", label),
+      )
+      .join("") +
+    '<p class="startHint">' +
+    (startup === "site"
+      ? esc(localStorage.startSite || "")
+      : startup === "resume"
+        ? "Сохранять вкладки и их порядок на этом компьютере."
+        : "Не сохранять вкладки после закрытия.") +
+    "</p></div><hr>"
+  );
+}
+function showStartSite() {
+  show(
+    "startSite",
+    "Страница при запуске",
+    '<p>При каждом запуске откроется только этот сайт.</p><input type="url" id="startSite" autocomplete="off" aria-label="Адрес сайта" placeholder="https://example.com" value="' +
+      esc(localStorage.startSite || current.url) +
+      '">' +
+      (current.url
+        ? button("startCurrent", "globe", "Использовать текущую страницу")
+        : "") +
+      '<div class="row">' +
+      button("custom", "arrow-left", "Назад") +
+      button("startSave", "check", "Сохранить") +
+      "</div>",
+  );
+  $("#startSite").focus();
+  $("#startSite").select();
+}
+function setStartup(mode, href) {
+  if (!Object.hasOwn(startupModes, mode)) return;
+  clearTimeout(sessionTimer);
+  if (mode !== "resume") localStorage.removeItem("openTabs");
+  if (mode === "site") localStorage.startSite = href;
+  else localStorage.removeItem("startSite");
+  startup = mode;
+  localStorage.startupMode = mode;
+  if (mode === "resume") writeSession();
+}
+function sessionURL(value) {
+  if (typeof value !== "string" || !/^https?:\/\//i.test(value)) return "";
+  try {
+    const url = new URL(value);
+    return url.username || url.password ? "" : url.href;
+  } catch {
+    return "";
+  }
+}
+function writeSession() {
+  clearTimeout(sessionTimer);
+  if (startup !== "resume" || !current || !tabs.length) return;
+  try {
+    const snapshot = JSON.stringify({
+      active: tabs.indexOf(current),
+      pages: tabs.map((t) => ({
+        url: sessionURL(t.url),
+        title: t.title.slice(0, 250),
+      })),
+    });
+    if (localStorage.openTabs !== snapshot) localStorage.openTabs = snapshot;
+  } catch {
+    if (!sessionWarning)
+      toast("Не удалось сохранить вкладки. Проверьте свободное место.");
+    sessionWarning = true;
+  }
+}
+function scheduleSession() {
+  if (startup !== "resume") return;
+  clearTimeout(sessionTimer);
+  sessionTimer = setTimeout(writeSession, 250);
+}
+function launchTabs() {
+  if (startup === "site") return create(sessionURL(localStorage.startSite));
+  if (startup === "resume") {
+    let previous;
+    try {
+      previous = JSON.parse(localStorage.openTabs || "null");
+    } catch {}
+    if (Array.isArray(previous?.pages) && previous.pages.length) {
+      for (const page of previous.pages) {
+        const href = sessionURL(page?.url);
+        tabs.push({
+          url: href,
+          title: href
+            ? typeof page.title === "string" && page.title
+              ? page.title.slice(0, 250)
+              : new URL(href).hostname
+            : "Новая вкладка",
+        });
+      }
+      return select(
+        (Number.isInteger(previous.active) && tabs[previous.active]) || tabs[0],
+      );
+    }
+  }
+  create();
+}
+window.addEventListener("beforeunload", writeSession);
+window.addEventListener("pagehide", writeSession);
+launchTabs();
 
 function refreshPasswordOffer() {
   const box = $("#passwordOffer"),

@@ -120,3 +120,16 @@ if (location.protocol === "https:" && process.isMainFrame) {
     true,
   );
 }
+
+for (const type of ["mousedown", "mouseup", "auxclick"]) {
+  window.addEventListener(
+    type,
+    (event) => {
+      if (!event.isTrusted || (event.button !== 3 && event.button !== 4))
+        return;
+      event.preventDefault();
+      if (type === "mouseup") ipcRenderer.send("side-button", event.button - 2);
+    },
+    true,
+  );
+}

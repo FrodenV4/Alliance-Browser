@@ -201,13 +201,19 @@ function updateStrip() {
     node.classList.toggle("loading", !!t.loading);
     const symbol = t.url ? "globe" : "crown";
     const key = t.url
-      ? new URL(t.url).origin + "|" + (t.iconRevision || 0)
+      ? new URL(t.url).origin + "|" + (t.view ? t.iconRevision || 0 : "pending")
       : "home";
     if (node.dataset.icon !== key) {
       node.dataset.icon = key;
       node.firstChild.iconToken = null;
       node.firstChild.innerHTML = icon(symbol);
-      if (t.url) paintIcon(node.firstChild, t.url, t.favicons);
+      if (t.url && t.view) paintIcon(node.firstChild, t.url, t.favicons);
+      else if (t.url) {
+        const host = new URL(t.url);
+        const brand = staticBrand(host.hostname);
+        if (brand) node.firstChild.innerHTML = icon(brand);
+        else if (savedIcons.has(host.origin)) paintIcon(node.firstChild, t.url);
+      }
     }
   });
 }
