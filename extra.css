@@ -465,3 +465,56 @@ aside .contact {
 #home {
   background: linear-gradient(#0d112e, #574388 62%, #101127);
 }
+
+#updateCard {
+  position: absolute;
+  bottom: 84px;
+  right: 22px;
+  width: 337px;
+  z-index: 4;
+  background: var(--panel);
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  padding: 18px;
+  box-shadow: 0 16px 50px #08081966;
+  animation: enter 0.2s;
+}
+#updateCard h2 {
+  font-size: 17px;
+  margin: 0;
+}
+#updateCard p {
+  color: var(--muted);
+  line-height: 1.5;
+  margin: 9px 0 16px;
+}
+#updateCard .row {
+  gap: 9px;
+}
+#updateCard button {
+  flex: 1;
+  height: 38px;
+  background: var(--hover);
+}
+#updateCard #updateAction {
+  background: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+.update-dot {
+  position: relative;
+}
+.update-dot:after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  background: var(--accent);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+aside progress {
+  width: 100%;
+  accent-color: var(--accent);
+}

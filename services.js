@@ -15,13 +15,6 @@ module.exports = async function (win, sites, send) {
     "..",
     "updates",
   );
-  if (
-    app.isPackaged &&
-    !process.env.ALLIANCE_TEST_PROFILE &&
-    !Object.hasOwn(prefs, "updates") &&
-    fs.existsSync(path.join(localFeed, "alliance.json"))
-  )
-    prefs.updates = localFeed;
   function write(file, content) {
     fs.writeFileSync(file + ".tmp", content);
     fs.renameSync(file + ".tmp", file);
@@ -144,26 +137,225 @@ module.exports = async function (win, sites, send) {
       throw Error("Откройте нужный HTTPS-сайт");
     return w;
   }
-  let status = "",
-    checking = false;
+  // GitHub handles sign-in in the normal site session. Only github.com gets
+  // session cookies. Signed asset redirects are downloaded anonymously.
+  const repo = "https://github.com/FrodenV4/Alliance-Browser";
   const release = global.allianceRelease;
-  async function check() {
-    if (checking) return;
-    checking = true;
-    try {
-      status = await release.check(prefs.updates);
-      if (status.includes("готова")) send("notice", status);
-    } catch {
-      status = "Файл выпуска недоступен или подпись неверна";
-    } finally {
-      checking = false;
-    }
+  let source =
+    prefs.updateSource ||
+    (prefs.updates === null
+      ? "off"
+      : prefs.updates && prefs.updates !== localFeed
+        ? "folder"
+        : "github");
+  let status = "",
+    phase = "idle",
+    available = "",
+    checkedAt = 0,
+    job = null;
+  const info = () => ({
+    ...prefs,
+    source,
+    status,
+    phase,
+    available,
+    checkedAt,
+    version: release.version,
+  });
+  function changed() {
+    send("update-info", info());
   }
-  if (prefs.updates) check();
-  setInterval(() => {
-    if (prefs.updates) check();
-  }, 3600000).unref();
-  const info = () => ({ ...prefs, status, version: release.version });
+  function get(url, mode) {
+    return new Promise((resolve, reject) => {
+      const request = require("electron").net.request({
+        session: sites,
+        url,
+        credentials: mode === "cdn" ? "omit" : "include",
+        redirect: "manual",
+        headers: { "Cache-Control": "no-cache" },
+      });
+      let ended = false;
+      const timer = setTimeout(() => finish(null, "timeout"), 20000);
+      function finish(value, error) {
+        if (ended) return;
+        ended = true;
+        clearTimeout(timer);
+        if (error) reject(new Error(error));
+        else resolve(value);
+        request.abort();
+      }
+      request.on("error", () => finish(null, "network"));
+      request.on("redirect", (_, method, location) => {
+        let target;
+        try {
+          target = new URL(location, url);
+        } catch {
+          return finish(null, "redirect");
+        }
+        if (
+          target.protocol !== "https:" ||
+          target.username ||
+          target.password ||
+          target.port
+        )
+          return finish(null, "redirect");
+        if (
+          target.hostname === "github.com" &&
+          /^\/(login|sessions|orgs\/)/.test(target.pathname)
+        )
+          return finish(null, "auth");
+        if (mode === "latest" && target.origin === "https://github.com") {
+          const match =
+            /^\/FrodenV4\/Alliance-Browser\/releases\/tag\/v(\d{1,8}\.\d{1,8}\.\d{1,8})\/?$/i.exec(
+              target.pathname,
+            );
+          return match ? finish(match[1]) : finish(null, "tag");
+        }
+        if (
+          mode === "asset" &&
+          [
+            "release-assets.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "github-releases.githubusercontent.com",
+          ].includes(target.hostname)
+        )
+          return finish(get(target.href, "cdn"));
+        finish(null, "redirect");
+      });
+      request.on("response", (res) => {
+        const code = res.statusCode;
+        if (code === 401 || code === 403 || code === 404)
+          return finish(null, mode === "latest" ? "auth" : "missing");
+        if (code !== 200 || mode === "latest") return finish(null, "network");
+        let size = 0;
+        const chunks = [];
+        res.on("data", (chunk) => {
+          size += chunk.length;
+          if (size > 8000000) return finish(null, "size");
+          chunks.push(chunk);
+        });
+        res.on("error", () => finish(null, "network"));
+        res.on("end", () => finish(Buffer.concat(chunks).toString("utf8")));
+      });
+      request.end();
+    });
+  }
+  const newer = (a, b) => a.localeCompare(b, "en", { numeric: true }) > 0;
+  function task(mode, work) {
+    if (job) return job;
+    phase = mode;
+    status =
+      mode === "installing"
+        ? "Скачиваем и проверяем подпись…"
+        : "Проверяем обновления…";
+    changed();
+    job = Promise.resolve()
+      .then(work)
+      .catch((error) => {
+        phase = error.message === "auth" ? "auth" : "error";
+        status =
+          {
+            auth: "Войдите в GitHub с доступом к приватному репозиторию FrodenV4/Alliance-Browser.",
+            missing:
+              "Файл alliance.json недоступен. Проверьте доступ к выпуску или повторите позже.",
+            invalid: "Подпись или версия пакета неверна. Обновление отклонено.",
+            tag: "Некорректный номер выпуска GitHub.",
+            size: "Пакет превышает допустимый размер.",
+            redirect: "Неожиданное перенаправление GitHub. Загрузка отменена.",
+            timeout: "GitHub не ответил вовремя. Повторите проверку позже.",
+          }[error.message] ||
+          "Не удалось проверить обновления. Проверьте подключение и повторите попытку.";
+      })
+      .finally(() => {
+        job = null;
+        changed();
+      });
+    return job;
+  }
+  async function check() {
+    if (source === "off" || phase === "ready") return;
+    return task("checking", async () => {
+      if (source === "folder") {
+        try {
+          status = await release.check(prefs.updates);
+        } catch {
+          phase = "error";
+          status = "Файл выпуска недоступен или подпись неверна";
+          return;
+        }
+        phase = status.includes("готова") ? "ready" : "current";
+      } else {
+        const latest = await get(repo + "/releases/latest", "latest");
+        available = newer(latest, release.version) ? latest : "";
+        phase = available ? "available" : "current";
+        status = available
+          ? "Доступна версия " + available
+          : "Установлена последняя версия";
+      }
+      checkedAt = Date.now();
+    });
+  }
+  async function install() {
+    if (job || source !== "github" || !available || phase === "ready") return;
+    const version = available;
+    return task("installing", async () => {
+      const raw = await get(
+        repo + "/releases/download/v" + version + "/alliance.json",
+        "asset",
+      );
+      // Check the requested version before passing the original, still signed
+      // document to the same verifier used at every application launch.
+      try {
+        if (JSON.parse(JSON.parse(raw).payload).version !== version)
+          throw Error();
+      } catch {
+        throw Error("invalid");
+      }
+      const dir = await fs.promises.mkdtemp(path.join(root, "download-"));
+      const file = path.join(dir, "alliance.json");
+      try {
+        await fs.promises.writeFile(file, raw, { flag: "wx" });
+        try {
+          status = await release.check(dir);
+        } catch {
+          throw Error("invalid");
+        }
+        phase = status.includes("готова") ? "ready" : "current";
+      } finally {
+        await fs.promises.unlink(file).catch(() => {});
+        await fs.promises.rmdir(dir).catch(() => {});
+      }
+    });
+  }
+  function changeSource(next) {
+    if (job || phase === "ready")
+      throw Error("Сначала завершите текущее обновление");
+    source = prefs.updateSource = next;
+    available = "";
+    checkedAt = 0;
+    phase = "idle";
+    status = "";
+    save();
+  }
+  const periodic = () => {
+    if (source !== "off" && !job && phase !== "ready") check();
+  };
+  if (source === "folder") periodic();
+  else if (app.isPackaged && !process.env.ALLIANCE_TEST_PROFILE)
+    win.webContents.once("did-finish-load", () =>
+      setTimeout(periodic, 1200).unref(),
+    );
+  setInterval(periodic, 3600000).unref();
+  win.webContents.on("did-attach-webview", (_, wc) => {
+    wc.on("did-finish-load", () => {
+      if (
+        source === "github" &&
+        phase === "auth" &&
+        wc.getURL().startsWith(repo)
+      )
+        check();
+    });
+  });
   // Anonymous requests keep icon downloads separate from page sessions.
   const iconSession =
     require("electron").session.fromPartition("alliance-icons");
@@ -469,9 +661,16 @@ module.exports = async function (win, sites, send) {
             : "Папка с подписанным alliance.json",
         );
         if (dir) {
-          prefs[a] = dir;
-          if (a === "updates") await check();
-          else prefs.first = true;
+          if (a === "updates") {
+            if (job || phase === "ready")
+              throw Error("Сначала завершите текущее обновление");
+            prefs.updates = dir;
+            changeSource("folder");
+            await check();
+          } else {
+            prefs.folder = dir;
+            prefs.first = true;
+          }
         }
         break;
       }
@@ -479,9 +678,23 @@ module.exports = async function (win, sites, send) {
         delete prefs.folder;
         break;
       case "stopUpdates":
-        prefs.updates = null;
-        status = "";
+        changeSource("off");
         break;
+      case "githubUpdates":
+        changeSource("github");
+        await check();
+        return info();
+      case "installUpdate":
+        await install();
+        return info();
+      case "restartUpdate":
+        if (phase !== "ready" || !app.isPackaged)
+          throw Error("Нет готового обновления");
+        setTimeout(() => {
+          app.relaunch();
+          app.quit();
+        }, 200);
+        return true;
       case "check":
         await check();
         return info();

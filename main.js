@@ -358,6 +358,6 @@ app.whenReady().then(async () => {
     win.on(ev, () => send("max", win.isMaximized()));
   win.on("ready-to-show", () => win.show());
   await require("./services")(win, sites, send);
-  win.loadFile("index.html");
+  win.loadFile(path.join(__dirname, "index.html"));
 });
 app.on("window-all-closed", () => app.quit());

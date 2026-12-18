@@ -138,24 +138,89 @@ function cloud() {
         : button("folder", "folder", "Выбрать папку")),
   );
 }
+let postponed = "";
 function updatePanel() {
-  show(
-    "updatesPanel",
-    "Alliance " + esc(settingsInfo.version),
-    "<p>Подписанные обновления Alliance устанавливаются при следующем запуске. Проверка при запуске и каждый час. Для обновления Chromium нужна полная сборка.</p><p>" +
-      (settingsInfo.updates
-        ? esc(settingsInfo.updates)
-        : "Источник пока не подключён. Выберите папку издателя с файлом alliance.json.") +
-      "</p><p>" +
-      esc(settingsInfo.status) +
-      "</p>" +
-      button("updates", "folder", "Папка выпусков") +
-      (settingsInfo.updates
-        ? button("check", "refresh-cw", "Проверить сейчас") +
-          button("stopUpdates", "x", "Отключить")
-        : ""),
-  );
+  const { source, phase, status, version, checkedAt, updates, available } =
+    settingsInfo;
+  const working = phase === "checking" || phase === "installing";
+  const github = source === "github",
+    ready = phase === "ready";
+  let content =
+    '<div class="group"><p>' +
+    (github
+      ? "GitHub · FrodenV4/Alliance-Browser"
+      : source === "folder"
+        ? esc(updates)
+        : "Автопроверка отключена") +
+    "</p><p>" +
+    esc(status || "Проверка при запуске и каждый час.") +
+    "</p>";
+  if (checkedAt)
+    content +=
+      "<p>Проверено · " + new Date(checkedAt).toLocaleString("ru-RU") + "</p>";
+  content += "</div>";
+  if (working) content += '<progress aria-label="Обновление"></progress>';
+  else if (ready)
+    content +=
+      '<p>Сохраните несохранённую работу. Вкладки откроются по вашим настройкам запуска.</p><button class="primary" data-a="restartUpdate">Перезапустить Alliance</button>';
+  else {
+    if (phase === "auth")
+      content += button("githubLogin", "Github", "Войти в GitHub");
+    if (github && available && phase !== "auth")
+      content +=
+        '<button class="primary" data-a="installUpdate">Обновить до ' +
+        esc(available) +
+        "</button>";
+    if (source !== "off")
+      content += button("check", "refresh-cw", "Проверить сейчас");
+    if (!github)
+      content += button("githubUpdates", "Github", "Проверять на GitHub");
+    content += button("updates", "folder", "Папка выпусков");
+    if (source !== "off")
+      content += button("stopUpdates", "x", "Выключить автопроверку");
+  }
+  content +=
+    "<p>Пакет Alliance проверяется по подписи издателя. Для обновления Chromium нужна полная сборка.</p>";
+  show("updatesPanel", "Alliance " + esc(version), content);
 }
+function updateNotice() {
+  const { phase, available } = settingsInfo;
+  const card = $("#updateCard");
+  const key = phase + ":" + available;
+  const ready = phase === "ready",
+    newer = phase === "available",
+    auth = phase === "auth";
+  act("menu").classList.toggle("update-dot", ready || newer || auth);
+  card.hidden =
+    !(ready || newer || auth) || postponed === key || menu === "updatesPanel";
+  if (card.hidden) return;
+  $("#updateTitle").textContent = ready
+    ? "Обновление готово"
+    : auth
+      ? "Подключите GitHub"
+      : "Доступна Alliance " + available;
+  $("#updateDetail").textContent = ready
+    ? "Новая версия применится при следующем запуске."
+    : auth
+      ? "Войдите в аккаунт с доступом к Alliance, чтобы получать обновления."
+      : "Обновление установится после перезапуска. Открытые вкладки сейчас не закроются.";
+  $("#updateAction").textContent = ready
+    ? "Подробнее"
+    : auth
+      ? "Войти"
+      : "Обновить";
+  $("#updateAction").dataset.a = ready
+    ? "updatesPanel"
+    : auth
+      ? "githubLogin"
+      : "installUpdate";
+}
+desktop.listen((kind, data) => {
+  if (kind !== "update-info") return;
+  settingsInfo = data;
+  updateNotice();
+  if (menu === "updatesPanel") updatePanel();
+});
 async function syncNow() {
   if (quickDrag || editor.open || busy || !settingsInfo.folder) return;
   busy = true;
@@ -193,6 +258,39 @@ async function syncNow() {
   }
 }
 async function feature(a, j) {
+  if (a === "later") {
+    postponed = settingsInfo.phase + ":" + settingsInfo.available;
+    updateNotice();
+    return;
+  }
+  if (a === "githubLogin") {
+    postponed = settingsInfo.phase + ":" + settingsInfo.available;
+    updateNotice();
+    hide();
+    create("https://github.com/login?return_to=%2FFrodenV4%2FAlliance-Browser");
+    return;
+  }
+  if (a === "restartUpdate") {
+    writeSession();
+    flushHistory();
+    await request(a);
+    return;
+  }
+  if (
+    [
+      "installUpdate",
+      "check",
+      "githubUpdates",
+      "updates",
+      "stopUpdates",
+    ].includes(a)
+  ) {
+    if (a === "installUpdate" && menu !== "updatesPanel") updatePanel();
+    settingsInfo = await request(a);
+    if (menu === "updatesPanel") updatePanel();
+    updateNotice();
+    return;
+  }
   switch (a) {
     case "contact":
       return contactEditor();
@@ -306,12 +404,15 @@ async function feature(a, j) {
   else if (["cloud", "folder", "stopSync"].includes(a)) {
     cloud();
     if (a === "folder") await syncNow();
-  } else updatePanel();
+  } else {
+    updatePanel();
+    updateNotice();
+  }
 }
 function featureAction(command) {
   const [a, j] = command.split(":");
   if (
-    !"offerSetting contact saveContact clearContact scene profile signin prefer forget service vault generate revealPassword savePass openPass fillPass deletePass sync cloud folder stopSync extensions switchExt removeExt extension updatesPanel updates stopUpdates check"
+    !"offerSetting contact saveContact clearContact scene profile signin prefer forget service vault generate revealPassword savePass openPass fillPass deletePass sync cloud folder stopSync extensions switchExt removeExt extension updatesPanel updates stopUpdates check githubLogin githubUpdates later installUpdate restartUpdate"
       .split(" ")
       .includes(a)
   )
@@ -321,6 +422,7 @@ function featureAction(command) {
 }
 request("info").then((info) => {
   settingsInfo = info;
+  updateNotice();
   syncNow();
 });
 setInterval(syncNow, 30000);
