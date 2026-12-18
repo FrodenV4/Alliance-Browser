@@ -1,5 +1,22 @@
 const { contextBridge, ipcRenderer } = require("electron");
 if (
+  process.isMainFrame &&
+  ["https://www.faceit.com", "https://faceit.com"].includes(location.origin)
+) {
+  for (const type of ["pointerdown", "click", "keydown"])
+    addEventListener(
+      type,
+      (e) => {
+        if (
+          e.isTrusted &&
+          (type !== "keydown" || e.key === "Enter" || e.key === " ")
+        )
+          ipcRenderer.send("faceit-action");
+      },
+      true,
+    );
+}
+if (
   location.protocol === "file:" &&
   !process.argv.includes("--alliance-guest")
 ) {

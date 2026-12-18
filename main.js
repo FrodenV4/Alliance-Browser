@@ -11,6 +11,33 @@ const path = require("node:path");
 if (process.env.ALLIANCE_TEST_PROFILE)
   app.setPath("userData", process.env.ALLIANCE_TEST_PROFILE);
 const valid = (url) => /^https?:\/\//i.test(url);
+const faceit = (url) => /^https:\/\/(?:www\.)?faceit\.com(?:\/|$)/i.test(url);
+
+// Only accept a server address, never pass arbitrary launch options to Steam.
+function csServer(raw) {
+  if (typeof raw !== "string" || raw.length > 1024) return null;
+  let link;
+  try {
+    link = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  const match =
+    /^steam:\/\/(?:connect\/|(?:run|rungame|launch)\/730\/(?:\d+\/|\/)?\+?connect +)([a-z0-9.-]+):([0-9]{1,5})\/?$/i.exec(
+      link,
+    );
+  if (!match || !Number(match[2]) || Number(match[2]) > 65535) return null;
+  const host = match[1];
+  if (
+    require("node:net").isIP(host) !== 4 &&
+    !(
+      host.length <= 253 &&
+      /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(host)
+    )
+  )
+    return null;
+  return host + ":" + Number(match[2]);
+}
 const downloads = new Map();
 app.setAppUserModelId("Alliance.Browser");
 app.whenReady().then(async () => {
@@ -53,9 +80,90 @@ app.whenReady().then(async () => {
     });
   });
   const sites = session.fromPartition("persist:sites");
-  sites.setPermissionCheckHandler(() => false);
+  const gestures = new WeakMap();
+  ipcMain.on("faceit-action", (e) => {
+    const wc = e.sender;
+    if (
+      wc.hostWebContents === host &&
+      wc.session === sites &&
+      e.senderFrame === wc.mainFrame &&
+      faceit(wc.getURL())
+    )
+      gestures.set(wc, performance.now());
+  });
+  function activeFaceit(wc) {
+    return (
+      !!wc &&
+      !wc.isDestroyed() &&
+      wc.isFocused() &&
+      faceit(wc.getURL()) &&
+      performance.now() - gestures.get(wc) < 5000
+    );
+  }
+  function allowCopy(wc, permission, origin, details) {
+    return (
+      permission === "clipboard-sanitized-write" &&
+      details.isMainFrame &&
+      activeFaceit(wc) &&
+      faceit(origin) &&
+      new URL(origin).origin === new URL(wc.getURL()).origin
+    );
+  }
+  async function connect(wc, link) {
+    if (!activeFaceit(wc) || !/^steam:/i.test(link)) return;
+    const server = csServer(link);
+    if (!server) {
+      send(
+        "notice",
+        "Неизвестный формат ссылки Steam. Скопируйте адрес на FACEIT.",
+      );
+      return;
+    }
+    gestures.delete(wc);
+    const origin = new URL(wc.getURL()).origin;
+    const { response } = await dialog.showMessageBox(win, {
+      type: "question",
+      title: "Alliance · FACEIT",
+      message: "Подключиться к серверу CS2?",
+      detail: origin + "\n\nconnect " + server,
+      buttons: ["Открыть Steam", "Скопировать команду", "Отмена"],
+      defaultId: 0,
+      cancelId: 2,
+    });
+    if (wc.isDestroyed() || !wc.getURL().startsWith(origin + "/")) return;
+    if (response === 1) {
+      const { clipboard } = require("electron");
+      const text = "connect " + server;
+      clipboard.writeText(text);
+      if (clipboard.readText() !== text) {
+        send(
+          "notice",
+          "Не удалось записать команду в буфер. Попробуйте ещё раз.",
+        );
+        return;
+      }
+      send("notice", "Команда скопирована. Вставьте её в консоль CS2.");
+    } else if (response === 0) {
+      try {
+        await shell.openExternal("steam://connect/" + server);
+      } catch {
+        send(
+          "notice",
+          "Не удалось открыть Steam. Выберите «Скопировать команду».",
+        );
+      }
+    }
+  }
+  sites.setPermissionCheckHandler(allowCopy);
   sites.setPermissionRequestHandler(async (wc, type, cb, details) => {
     if (!wc || wc.isDestroyed() || !wc.isFocused()) return cb(false);
+    if (type === "clipboard-sanitized-write")
+      return cb(allowCopy(wc, type, details.requestingUrl, details));
+    if (type === "openExternal") {
+      cb(false);
+      if (faceit(details.requestingUrl)) void connect(wc, details.externalURL);
+      return;
+    }
     if (type === "fullscreen") return cb(true);
     if (
       type !== "media" ||
@@ -156,13 +264,24 @@ app.whenReady().then(async () => {
   shortcuts(host);
   host.on("did-attach-webview", (_, wc) => {
     shortcuts(wc);
+    wc.on("did-navigate", () => gestures.delete(wc));
+    wc.on("will-frame-navigate", (e) => {
+      if (/^steam:/i.test(e.url)) {
+        e.preventDefault();
+        if (e.isMainFrame || faceit(e.initiator?.url)) void connect(wc, e.url);
+      }
+    });
     wc.setWindowOpenHandler(({ url, disposition }) => {
       if (valid(url)) send("open", url, disposition === "background-tab");
+      else void connect(wc, url);
       return { action: "deny" };
     });
     for (const ev of ["will-navigate", "will-redirect"])
       wc.on(ev, (e, url) => {
-        if (!valid(url)) e.preventDefault();
+        if (!valid(url)) {
+          e.preventDefault();
+          if (ev === "will-navigate" || e.isMainFrame) void connect(wc, url);
+        }
       });
     wc.on("context-menu", (_, p) => {
       const options = [];

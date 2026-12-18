@@ -382,6 +382,7 @@ function navigate(href, t = current, restoring = false) {
     }
   });
   on("did-fail-load", (e) => {
+    if (/^steam:/i.test(e.validatedURL)) return;
     if (e.isMainFrame && e.errorCode !== -3 && t.url) {
       t.err = e.errorDescription;
       t.loading = false;
