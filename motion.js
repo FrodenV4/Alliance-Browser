@@ -221,6 +221,7 @@ function updateTab(t) {
   }
   node.classList.toggle("active", t === current);
   node.classList.toggle("loading", !!t.loading);
+  node.classList.toggle("asleep", !!t.asleep);
   const symbol = t.url ? "globe" : "crown";
   const key = t.url
     ? new URL(t.url).origin + "|" + (t.view ? t.iconRevision || 0 : "pending")

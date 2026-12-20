@@ -17,6 +17,7 @@ async function build() {
     "app.ico",
     "NOTICE.txt",
     "README.md",
+    "PERFORMANCE.md",
   ])
     fs.copyFileSync(file, dest + "/" + file);
   const exe = dir + "/Alliance.exe";

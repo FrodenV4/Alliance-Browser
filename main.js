@@ -80,6 +80,7 @@ app.whenReady().then(async () => {
     });
   });
   const sites = session.fromPartition("persist:sites");
+  let activeId = 0;
   const gestures = new WeakMap();
   ipcMain.on("faceit-action", (e) => {
     const wc = e.sender;
@@ -96,6 +97,7 @@ app.whenReady().then(async () => {
       !!wc &&
       !wc.isDestroyed() &&
       wc.isFocused() &&
+      activeId === wc.id &&
       faceit(wc.getURL()) &&
       performance.now() - gestures.get(wc) < 5000
     );
@@ -154,9 +156,194 @@ app.whenReady().then(async () => {
       }
     }
   }
-  sites.setPermissionCheckHandler(allowCopy);
+  const fs = require("node:fs");
+  const permissionsFile = path.join(
+    app.getPath("userData"),
+    "site-permissions.json",
+  );
+  let rules = {};
+  try {
+    const saved = JSON.parse(fs.readFileSync(permissionsFile, "utf8"));
+    if (saved && typeof saved === "object") rules = saved;
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      console.warn("Не удалось прочитать разрешения сайтов");
+  }
+  const devices = { video: "камеру", audio: "микрофон" };
+  const originOf = (url) => {
+    try {
+      return valid(url) ? new URL(url).origin : "";
+    } catch {
+      return "";
+    }
+  };
+  const mediaGrants = new WeakMap();
+  const guard = setupGuard({
+    host,
+    sites,
+    fs,
+    mediaGrants,
+    isActive: (w) => activeId === w.id,
+  });
+  const cameraChecks = new WeakMap();
+  function pageGrants(wc) {
+    if (!mediaGrants.has(wc)) mediaGrants.set(wc, new Set());
+    return mediaGrants.get(wc);
+  }
+  const mediaContext = (wc, origin, details) => {
+    if (
+      !wc ||
+      wc.isDestroyed() ||
+      wc.hostWebContents !== host ||
+      !origin.startsWith("https://") ||
+      (details.securityOrigin && originOf(details.securityOrigin) !== origin)
+    )
+      return null;
+    const top = originOf(wc.getURL());
+    if (
+      !top.startsWith("https://") ||
+      (details.isMainFrame && top !== origin) ||
+      (details.embeddingOrigin && originOf(details.embeddingOrigin) !== top)
+    )
+      return null;
+    return top;
+  };
+  const blocked = (top, origin, k) =>
+    rules[top]?.[k] === "block" || rules[origin]?.[k] === "block";
+  const granted = (wc, top, origin, k) =>
+    !blocked(top, origin, k) &&
+    ((top === origin && rules[top]?.[k] === "allow") ||
+      mediaGrants.get(wc)?.has(origin + " " + k));
+  sites.setPermissionCheckHandler((wc, type, url, details) => {
+    if (type !== "media") return allowCopy(wc, type, url, details);
+    const origin = originOf(url);
+    const top = mediaContext(wc, origin, details);
+    if (top && top !== origin && details.mediaType === "video") {
+      if (!cameraChecks.has(wc)) cameraChecks.set(wc, new Set());
+      const checks = cameraChecks.get(wc);
+      if (checks.size < 32) checks.add(origin);
+    }
+    return (
+      !!top &&
+      Object.hasOwn(devices, details.mediaType) &&
+      granted(wc, top, origin, details.mediaType)
+    );
+  });
+  ipcMain.handle(
+    "site-panel",
+    async (e, { id, origin, action, device, value }) => {
+      if (e.sender !== host || e.senderFrame !== host.mainFrame) return null;
+      const wc = require("electron").webContents.fromId(id);
+      const matches = () =>
+        wc &&
+        !wc.isDestroyed() &&
+        wc.session === sites &&
+        wc.hostWebContents === host &&
+        !!origin &&
+        originOf(wc.getURL()) === origin;
+      if (!matches()) return null;
+      const secure = origin.startsWith("https://");
+      const embedded = () => {
+        const checks = cameraChecks.get(wc);
+        if (!checks || !secure) return [];
+        const frames = wc.mainFrame.framesInSubtree;
+        return [...checks]
+          .filter(
+            (site) =>
+              site !== origin &&
+              !blocked(origin, site, "video") &&
+              frames.some((frame) => frame.origin === site),
+          )
+          .map((site) => ({
+            site,
+            allowed: granted(wc, origin, site, "video"),
+          }));
+      };
+      if (action === "frameCamera") {
+        const site = decodeURIComponent(device);
+        const entry = embedded().find((row) => row.site === site);
+        if (!entry) return null;
+        const grants = pageGrants(wc);
+        if (value === "off") grants.delete(site + " video");
+        else if (value === "on" && !entry.allowed) {
+          const { response } = await dialog.showMessageBox(win, {
+            type: "question",
+            title: "Alliance",
+            message: "Разрешить доступ к камере?",
+            detail:
+              "Встроенный сервис " +
+              site +
+              " на сайте " +
+              origin +
+              " получит доступ до перезагрузки страницы.",
+            buttons: ["Отмена", "Разрешить"],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          if (!matches() || mediaGrants.get(wc) !== grants) return null;
+          if (response === 1 && embedded().some((row) => row.site === site))
+            grants.add(site + " video");
+        }
+      }
+      if (action === "set" || action === "reset") {
+        if (!secure) return null;
+        const next = { ...rules };
+        if (action === "reset") delete next[origin];
+        else {
+          if (
+            !Object.hasOwn(devices, device) ||
+            !["allow", "block", "ask"].includes(value)
+          )
+            return null;
+          const row = { ...rules[origin] };
+          if (value === "ask") delete row[device];
+          else row[device] = value;
+          if (Object.keys(row).length) next[origin] = row;
+          else delete next[origin];
+        }
+        fs.writeFileSync(permissionsFile + ".tmp", JSON.stringify(next));
+        fs.renameSync(permissionsFile + ".tmp", permissionsFile);
+        rules = next;
+        for (const tab of require("electron").webContents.getAllWebContents()) {
+          if (mediaGrants.has(tab) && originOf(tab.getURL()) === origin)
+            mediaGrants.delete(tab);
+        }
+      }
+      if (action === "clear") {
+        await sites.clearData({
+          origins: [origin],
+          originMatchingMode: "origin-in-all-contexts",
+          dataTypes: [
+            "cookies",
+            "localStorage",
+            "indexedDB",
+            "serviceWorkers",
+            "fileSystems",
+            "cache",
+            "webSQL",
+            "backgroundFetch",
+          ],
+        });
+        if (!matches()) return null;
+      }
+      const count =
+        action === "cookies"
+          ? (await sites.cookies.get({ url: wc.getURL() })).length
+          : null;
+      return matches()
+        ? {
+            secure,
+            origin,
+            permissions: rules[origin] || {},
+            count,
+            embedded: embedded(),
+          }
+        : null;
+    },
+  );
   sites.setPermissionRequestHandler(async (wc, type, cb, details) => {
-    if (!wc || wc.isDestroyed() || !wc.isFocused()) return cb(false);
+    if (!wc || wc.isDestroyed() || !wc.isFocused() || activeId !== wc.id)
+      return cb(false);
     if (type === "clipboard-sanitized-write")
       return cb(allowCopy(wc, type, details.requestingUrl, details));
     if (type === "openExternal") {
@@ -165,32 +352,100 @@ app.whenReady().then(async () => {
       return;
     }
     if (type === "fullscreen") return cb(true);
+    if (type !== "media") return cb(false);
+    const origin = originOf(details.securityOrigin || details.requestingUrl);
+    const top = mediaContext(wc, origin, details);
+    if (!top) return cb(false);
+    const types = details.mediaTypes || [];
     if (
-      type !== "media" ||
-      !details.isMainFrame ||
-      !wc.getURL().startsWith("https://")
+      !types.length ||
+      types.some((k) => !Object.hasOwn(devices, k) || blocked(top, origin, k))
     )
       return cb(false);
-    const origin = new URL(wc.getURL()).origin;
-    const devices = (details.mediaTypes || [])
-      .map((k) => (k === "audio" ? "микрофон" : "камеру"))
-      .join(" и ");
-    if (!devices) return cb(false);
+    const document = wc.mainFrame;
+    const allowed = pageGrants(wc);
+    const valid = () =>
+      mediaContext(wc, origin, details) === top &&
+      wc.mainFrame === document &&
+      mediaGrants.get(wc) === allowed &&
+      types.every((k) => !blocked(top, origin, k));
+    if (!details.isMainFrame) {
+      // Electron supplies an origin and URL, but no requesting frame ID.
+      // Reject ambiguous requests if any matching frame lacks delegation.
+      const frames = document.framesInSubtree.filter(
+        (f) =>
+          f !== document &&
+          f.origin === origin &&
+          f.url.split("#")[0] === details.requestingUrl.split("#")[0],
+      );
+      if (!frames.length) return cb(false);
+      const features = types.map((k) =>
+        k === "video" ? "camera" : "microphone",
+      );
+      const policy = await Promise.all(
+        frames.map(async (f) => {
+          try {
+            return await f.executeJavaScript(
+              JSON.stringify(features) +
+                ".every(name=>document.featurePolicy.allowsFeature(name))",
+            );
+          } catch {
+            return false;
+          }
+        }),
+      );
+      if (!policy.every((v) => v === true) || !valid()) return cb(false);
+    }
+    const pending = types.filter((k) => !granted(wc, top, origin, k));
+    if (!pending.length) return cb(true);
     const { response } = await dialog.showMessageBox(win, {
       type: "question",
       title: "Alliance",
-      message: "Разрешить сайту " + origin + " использовать " + devices + "?",
-      buttons: ["Запретить", "Разрешить один раз"],
+      message: "Разрешить доступ к устройствам?",
+      detail:
+        (top === origin
+          ? "Сайт " + top
+          : "Встроенный сервис " + origin + " на сайте " + top) +
+        " запрашивает " +
+        pending.map((k) => devices[k]).join(" и ") +
+        ". Разрешение действует до перезагрузки страницы.",
+      buttons: ["Запретить", "Разрешить на этой странице"],
       cancelId: 0,
       defaultId: 0,
     });
-    cb(
-      response === 1 &&
-        !wc.isDestroyed() &&
-        wc.getURL().startsWith(origin + "/"),
-    );
+    if (response !== 1 || !valid()) return cb(false);
+    for (const k of pending) allowed.add(origin + " " + k);
+    cb(true);
   });
   sites.on("will-download", (event, item) => {
+    const filename = item.getFilename();
+    if (
+      /[\u202a-\u202e\u2066-\u2069]|\.(?:exe|msi|msix|scr|com|bat|cmd|ps1|vbs|wsf|hta|reg|lnk|js|jse|jar|pif|cpl|url)[. ]*$/i.test(
+        filename,
+      )
+    ) {
+      const safeName = filename.replace(
+        /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,
+        "�",
+      );
+      const choice = dialog.showMessageBoxSync(win, {
+        type: "warning",
+        title: "Alliance · Защита",
+        message: "Скачать потенциально опасный файл?",
+        detail:
+          safeName +
+          "\n" +
+          originOf(item.getURL()) +
+          "\n\nЭтот файл может запускать команды или менять настройки компьютера. Продолжайте, только если доверяете источнику.",
+        buttons: ["Отмена", "Скачать"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (choice !== 1) {
+        event.preventDefault();
+        return;
+      }
+    }
     const id = crypto.randomUUID();
     const report = (status) =>
       send("download", {
@@ -264,7 +519,12 @@ app.whenReady().then(async () => {
   shortcuts(host);
   host.on("did-attach-webview", (_, wc) => {
     shortcuts(wc);
-    wc.on("did-navigate", () => gestures.delete(wc));
+    guard.attach(wc);
+    wc.on("did-navigate", () => {
+      gestures.delete(wc);
+      mediaGrants.delete(wc);
+      cameraChecks.delete(wc);
+    });
     wc.on("will-frame-navigate", (e) => {
       if (/^steam:/i.test(e.url)) {
         e.preventDefault();
@@ -272,6 +532,7 @@ app.whenReady().then(async () => {
       }
     });
     wc.setWindowOpenHandler(({ url, disposition }) => {
+      if (valid(url) && guard.blockPopup(wc, url)) return { action: "deny" };
       if (valid(url)) send("open", url, disposition === "background-tab");
       else void connect(wc, url);
       return { action: "deny" };
@@ -325,6 +586,9 @@ app.whenReady().then(async () => {
   ipcMain.on("control", (e, action, id) => {
     if (e.sender !== host || e.senderFrame !== host.mainFrame) return;
     switch (action) {
+      case "active":
+        activeId = id;
+        break;
       case "close":
         win.close();
         break;
@@ -361,3 +625,311 @@ app.whenReady().then(async () => {
   win.loadFile(path.join(__dirname, "index.html"));
 });
 app.on("window-all-closed", () => app.quit());
+
+// Open-addressed index into the original ASCII text. Confirm every hash hit
+// against the full domain, keeping no separate JS string per rule.
+function domainIndex(raw) {
+  if (raw.length > 6000000 || !raw.startsWith("# Title: HaGeZi"))
+    throw Error("format");
+  const offsets = new Uint32Array(1 << 19),
+    mask = offsets.length - 1;
+  const hash = (name) => {
+    let h = 2166136261;
+    for (let i = 0; i < name.length; i++)
+      h = Math.imul(h ^ name.charCodeAt(i), 16777619);
+    return h & mask;
+  };
+  let size = 0;
+  for (let pos = 0; pos < raw.length;) {
+    let end = raw.indexOf("\n", pos);
+    if (end < 0) end = raw.length;
+    if (raw[pos] !== "#" && end > pos) {
+      const name = raw.slice(pos, end).trim();
+      if (
+        name.length <= 253 &&
+        /^[a-z0-9_.-]+$/.test(name) &&
+        name.includes(".")
+      ) {
+        if (++size > 300000) throw Error("limit");
+        let i = hash(name);
+        while (offsets[i]) i = (i + 1) & mask;
+        offsets[i] = pos;
+      }
+    }
+    pos = end + 1;
+  }
+  if (size < 10000) throw Error("truncated");
+  return {
+    size,
+    has(name) {
+      for (let i = hash(name); offsets[i]; i = (i + 1) & mask) {
+        const p = offsets[i];
+        if (
+          raw.startsWith(name, p) &&
+          (!raw[p + name.length] || "\r\n".includes(raw[p + name.length]))
+        )
+          return true;
+      }
+      return false;
+    },
+  };
+}
+function setupGuard({ host, sites, fs, mediaGrants, isActive }) {
+  const dir = path.join(app.getPath("userData"), "filters");
+  fs.mkdirSync(dir, { recursive: true });
+  const settings = path.join(dir, "exceptions.json");
+  let exceptions = new Set();
+  try {
+    exceptions = new Set(JSON.parse(fs.readFileSync(settings, "utf8")));
+  } catch {}
+  const lists = {},
+    cache = new Map(),
+    counts = new WeakMap(),
+    busy = new WeakMap(),
+    edited = new WeakSet();
+  const names = ["light", "tif.mini"];
+  const file = (n) => path.join(dir, n + ".txt");
+  for (const n of names) {
+    try {
+      if (fs.statSync(file(n)).size <= 6000000)
+        lists[n] = domainIndex(fs.readFileSync(file(n), "utf8"));
+    } catch {}
+  }
+  async function refresh() {
+    for (const n of names) {
+      try {
+        if (lists[n] && Date.now() - fs.statSync(file(n)).mtimeMs < 8 * 3600000)
+          continue;
+        const res = await require("electron").net.fetch(
+          "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/" +
+            n +
+            "-onlydomains.txt",
+          {
+            credentials: "omit",
+            redirect: "error",
+            cache: "no-store",
+            signal: AbortSignal.timeout(30000),
+          },
+        );
+        if (!res.ok || !res.body) continue;
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of res.body) {
+          if ((bytes += chunk.length) > 6000000) throw Error("size");
+          chunks.push(chunk);
+        }
+        const text = Buffer.concat(chunks).toString("utf8");
+        const index = domainIndex(text);
+        if (lists[n] && index.size < lists[n].size / 2) continue;
+        await fs.promises.writeFile(file(n) + ".tmp", text);
+        await fs.promises.rename(file(n) + ".tmp", file(n));
+        lists[n] = index;
+        cache.clear();
+      } catch {
+        console.warn("Недоступно обновление фильтра", n);
+      }
+    }
+  }
+  if (
+    !process.env.ALLIANCE_TEST_PROFILE ||
+    process.env.ALLIANCE_TEST_FILTER_FETCH === "1"
+  ) {
+    setTimeout(refresh, 2500).unref();
+    setInterval(refresh, 3600000).unref();
+  }
+  const fallback = new Set(
+    "doubleclick.net googlesyndication.com googleadservices.com googletagservices.com adservice.google.com adsystem.amazon.com amazon-adsystem.com ads.yahoo.com adfox.ru an.yandex.ru mc.yandex.ru ad.mail.ru admixer.net criteo.com criteo.net adroll.com adsrvr.org adform.net pubmatic.com rubiconproject.com smartadserver.com openx.net taboola.com outbrain.com scorecardresearch.com hotjar.com google-analytics.com".split(
+      " ",
+    ),
+  );
+  const hostname = (url) => {
+    try {
+      return new URL(url).hostname.replace(/\.+$/, "");
+    } catch {
+      return "";
+    }
+  };
+  function category(name) {
+    if (cache.has(name)) return cache.get(name);
+    let result = "";
+    for (
+      let tail = name;
+      tail.includes(".");
+      tail = tail.slice(tail.indexOf(".") + 1)
+    ) {
+      if (lists["tif.mini"]?.has(tail)) {
+        result = "threat";
+        break;
+      }
+      if (fallback.has(tail) || lists.light?.has(tail)) result = "ad";
+    }
+    if (cache.size >= 4096) cache.clear();
+    cache.set(name, result);
+    return result;
+  }
+  function record(wc, kind) {
+    if (!wc || wc.isDestroyed()) return;
+    if (!counts.has(wc)) counts.set(wc, { ad: 0, threat: 0 });
+    counts.get(wc)[kind]++;
+  }
+  session
+    .fromPartition("alliance-icons")
+    .webRequest.onBeforeRequest(
+      { urls: ["http://*/*", "https://*/*"] },
+      (d, done) => {
+        const name = hostname(d.url),
+          kind = category(name);
+        done({
+          cancel: kind === "threat" || (kind === "ad" && !exceptions.has(name)),
+        });
+      },
+    );
+  const adPath =
+    /(?:^|\/)(?:pagead|gampad|adserver|adservice|adsbygoogle|prebid|adverts?|ad-banner|ads?\/serve|api\/stats\/ads)(?:[/.?_-]|$)/i;
+  sites.webRequest.onBeforeRequest(
+    { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] },
+    (d, done) => {
+      const wc = d.webContents;
+      let reason = "";
+      try {
+        const url = new URL(d.url),
+          name = url.hostname.replace(/\.+$/, "");
+        const kind = category(name);
+        const main = d.resourceType === "mainFrame";
+        if (kind === "threat" || (main && (url.username || url.password)))
+          reason = "threat";
+        else if (
+          !main &&
+          (kind === "ad" ||
+            adPath.test(url.pathname) ||
+            (["script", "image", "subFrame", "media"].includes(
+              d.resourceType,
+            ) &&
+              /(?:^|\/)(?:ads?|adslot|adverts|advertising|adverts?[-_]banner)(?:\/|\.(?:js|html?|png|gif|webp|jpe?g)$)/i.test(
+                url.pathname,
+              )) ||
+            (name === "www.facebook.com" && url.pathname === "/tr/"))
+        ) {
+          const top = hostname(wc?.getURL() || d.referrer);
+          if (!exceptions.has(top)) reason = "ad";
+        }
+        if (reason) record(wc, reason);
+        if (reason && main && wc && !wc.isDestroyed()) {
+          const tab = wc.id;
+          setImmediate(() => {
+            if (!host.isDestroyed() && !wc.isDestroyed())
+              host.send("event", "blocked", { tab, url: d.url });
+          });
+        }
+      } catch {}
+      done({ cancel: !!reason });
+    },
+  );
+  const cosmetic = `ins.adsbygoogle,[id^="div-gpt-ad-"],[data-ad-slot][data-ad-client],.ad-banner,.ad-container,.advertisement,.ad-placeholder,[class~="ad-unit"],iframe[src*="doubleclick.net"],ytd-ad-slot-renderer,ytd-promoted-sparkles-web-renderer,ytd-in-feed-ad-layout-renderer,ytd-display-ad-renderer,#player-ads,.ytp-ad-overlay-container {display:none!important}`;
+  ipcMain.on("page-edited", (e) => {
+    if (e.sender.hostWebContents === host) edited.add(e.sender);
+  });
+  ipcMain.handle("guard", async (e, { action, id, url }) => {
+    if (e.sender !== host || e.senderFrame !== host.mainFrame) return null;
+    const wc = id ? require("electron").webContents.fromId(id) : null;
+    if (
+      id &&
+      (!wc ||
+        wc.hostWebContents !== host ||
+        wc.session !== sites ||
+        wc.getURL() !== url)
+    )
+      return null;
+    const name = wc ? hostname(url) : "";
+    if (action === "sleep") {
+      if (
+        !wc ||
+        isActive(wc) ||
+        wc.isLoading() ||
+        wc.isCurrentlyAudible() ||
+        wc.isDevToolsOpened() ||
+        edited.has(wc) ||
+        busy.has(wc) ||
+        mediaGrants.has(wc) ||
+        wc.navigationHistory.length() > 1
+      )
+        return false;
+      try {
+        const safe = await Promise.all(
+          wc.mainFrame.framesInSubtree.map((f) =>
+            f.executeJavaScript(
+              `!document.pictureInPictureElement && !document.querySelector('[contenteditable=true]') &&
+          !Array.from(document.querySelectorAll('input,textarea')).some(x=>x.type!=='hidden'&&(x.value!==x.defaultValue||x.checked!==x.defaultChecked)) &&
+          !Array.from(document.querySelectorAll('audio,video')).some(x=>!x.paused&&!x.ended) && (window===top||(!scrollY&&!scrollX))`,
+            ),
+          ),
+        );
+        if (!safe.every((v) => v === true) || wc.isDestroyed()) return false;
+        const scroll =
+          await wc.mainFrame.executeJavaScript("[scrollX,scrollY]");
+        return (
+          Array.isArray(scroll) &&
+          scroll.length === 2 &&
+          scroll.every(Number.isFinite) &&
+          !wc.isDestroyed() &&
+          wc.getURL() === url &&
+          !isActive(wc) &&
+          !edited.has(wc) &&
+          !mediaGrants.has(wc) &&
+          !busy.has(wc) &&
+          !wc.isCurrentlyAudible() &&
+          !wc.isLoading() && { scroll }
+        );
+      } catch {
+        return false;
+      }
+    }
+    if (action === "toggle" && name) {
+      const next = new Set(exceptions);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      fs.writeFileSync(settings + ".tmp", JSON.stringify([...next]));
+      fs.renameSync(settings + ".tmp", settings);
+      exceptions = next;
+    }
+    return {
+      name,
+      enabled: !exceptions.has(name),
+      ad: counts.get(wc)?.ad || 0,
+      threat: counts.get(wc)?.threat || 0,
+      ads: lists.light?.size || 0,
+      threats: lists["tif.mini"]?.size || 0,
+    };
+  });
+  sites.on("will-download", (_, item, wc) => {
+    if (!wc) return;
+    busy.set(wc, (busy.get(wc) || 0) + 1);
+    item.once("done", () => {
+      const n = busy.get(wc) - 1;
+      if (n) busy.set(wc, n);
+      else busy.delete(wc);
+    });
+  });
+  return {
+    attach(wc) {
+      wc.on("did-navigate", () => {
+        edited.delete(wc);
+      });
+      wc.on("dom-ready", () => {
+        if (!exceptions.has(hostname(wc.getURL())))
+          wc.insertCSS(cosmetic, { cssOrigin: "user" }).catch(() => {});
+      });
+    },
+    blockPopup(wc, url) {
+      const kind = category(hostname(url));
+      if (
+        kind === "threat" ||
+        (kind === "ad" && !exceptions.has(hostname(wc.getURL())))
+      ) {
+        record(wc, kind);
+        return true;
+      }
+      return false;
+    },
+  };
+}

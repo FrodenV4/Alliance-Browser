@@ -168,7 +168,8 @@ function drawTabs(changed = current) {
   scheduleSession();
   updateStrip(changed);
 }
-let shownView;
+let shownView,
+  activeGuest = 0;
 const toolbar = {
   home: $("#home"),
   back: act("back"),
@@ -188,6 +189,11 @@ function render() {
     syncClock();
   }
   const visible = t.url && !t.err ? v : null;
+  const id = visible && t.ready ? visible.getWebContentsId() : 0;
+  if (activeGuest !== id) {
+    activeGuest = id;
+    desktop.control("active", id);
+  }
   if (shownView !== visible) {
     if (shownView) shownView.hidden = true;
     if (visible) visible.hidden = false;
@@ -201,10 +207,11 @@ function render() {
       "</p>" +
       button("reload", "", "Повторить");
   if (document.activeElement !== url && url.value !== t.url) url.value = t.url;
+  toolbar.security.disabled = !t.url || !t.ready || !!t.err;
   const symbol = !t.url
     ? "crown"
-    : t.url.startsWith("https:")
-      ? "lock-keyhole"
+    : t.url.startsWith("https:") && !t.err
+      ? "sliders-horizontal"
       : "triangle-alert";
   if (toolbar.symbol !== symbol) {
     toolbar.symbol = symbol;
@@ -229,6 +236,9 @@ function render() {
 function select(t) {
   hide();
   document.activeElement.blur();
+  if (current) current.lastUsed = Date.now();
+  t.lastUsed = Date.now();
+  t.asleep = false;
   current = t;
   if (t.url && !t.view) navigate(t.url, t, true);
   else render();
@@ -236,7 +246,7 @@ function select(t) {
   if (t.url && !t.err) t.view.focus();
 }
 function create(href = "", bg = false) {
-  const t = { title: "Новая вкладка", url: "" };
+  const t = { title: "Новая вкладка", url: "", lastUsed: Date.now() };
   tabs.push(t);
   if (!bg) select(t);
   if (href) navigate(href, t);
@@ -292,6 +302,7 @@ function navigate(href, t = current, restoring = false) {
   t.forward = false;
   t.view?.remove();
   const v = (t.view = document.createElement("webview"));
+
   v.hidden = t !== current;
   v.partition = "persist:sites";
   v.setAttribute("allowpopups", "");
@@ -323,6 +334,7 @@ function navigate(href, t = current, restoring = false) {
     if (e.channel === "alliance-field" && current === t && t.view === v)
       offerFields(e.args[0]);
   });
+
   on("dom-ready", () => {
     t.ready = true;
     if (!t.url) v.setAudioMuted(true);
@@ -341,6 +353,13 @@ function navigate(href, t = current, restoring = false) {
   });
   on("did-stop-loading", () => {
     t.loading = false;
+    const saved = t.wakeScroll;
+    delete t.wakeScroll;
+    if (saved && saved.url === t.url && t.ready && !t.err) {
+      v.executeJavaScript(
+        "if(!scrollY&&!scrollX)scrollTo(" + saved.scroll.join(",") + ")",
+      ).catch(() => {});
+    }
   });
   function visited(e) {
     if (!/^https?:/.test(e.url) || e.isMainFrame === false) return;
@@ -358,6 +377,7 @@ function navigate(href, t = current, restoring = false) {
     historyChanged();
   }
   on("did-navigate", (e) => {
+    if (t === current && menu === "site") hide();
     t.favicons = [];
     t.iconRevision = 0;
     visited(e);
@@ -384,7 +404,11 @@ function navigate(href, t = current, restoring = false) {
   on("did-fail-load", (e) => {
     if (/^steam:/i.test(e.validatedURL)) return;
     if (e.isMainFrame && e.errorCode !== -3 && t.url) {
-      t.err = e.errorDescription;
+      if (t === current && menu === "site") hide();
+      t.err =
+        e.errorCode === -20
+          ? "Alliance заблокировал адрес. Он найден в списке угроз или содержит скрытые данные входа."
+          : e.errorDescription;
       t.loading = false;
     }
   });
@@ -422,6 +446,9 @@ function bookmark() {
   toast(j < 0 ? "Закладка добавлена" : "Закладка удалена");
 }
 function hide() {
+  siteRevision++;
+  panel.classList.remove("site-panel");
+  toolbar.security.setAttribute("aria-expanded", "false");
   closeOffers();
   if (!menu) return;
   menu = "";
@@ -430,6 +457,8 @@ function hide() {
   refreshPasswordOffer();
 }
 function show(name, title, html) {
+  panel.classList.toggle("site-panel", name === "site");
+  toolbar.security.setAttribute("aria-expanded", String(name === "site"));
   menu = name;
   refreshPasswordOffer();
   panel.hidden = false;
@@ -585,7 +614,336 @@ function linkError(message) {
   msg.textContent = message;
   msg.hidden = false;
 }
+let siteRevision = 0,
+  siteChanged = false;
+async function sitePanel(command) {
+  const t = current;
+  if (!t.ready || !t.url || t.err) return;
+  const revision = ++siteRevision;
+  const [, action = "main", device, value] = command.split(":");
+  const { origin, host } = new URL(t.url);
+  if (command === "site") siteChanged = false;
+  const data = await desktop.site({
+    origin,
+    id: t.view.getWebContentsId(),
+    action,
+    device,
+    value,
+  });
+  if (
+    revision !== siteRevision ||
+    t !== current ||
+    !t.url ||
+    origin !== new URL(t.url).origin
+  )
+    return;
+  if (!data) {
+    hide();
+    return toast("Дождитесь загрузки сайта");
+  }
+  if (action === "clear") {
+    hide();
+    toast("Данные сайта удалены");
+    t.view.reload();
+    return;
+  }
+  if (
+    action === "set" ||
+    action === "reset" ||
+    (action === "frameCamera" && value === "off")
+  )
+    siteChanged = true;
+  if (action === "frameCamera" && value === "on") siteChanged = false;
+  const { secure, permissions, count } = data;
+  const names = { video: "Камера", audio: "Микрофон" };
+  const labels = { allow: "Разрешить", block: "Запретить", ask: "Спрашивать" };
+  const row = (a, i, label) =>
+    button("site:" + a, i, label, icon("chevron-right"));
+  const back = button("site:main", "arrow-left", "Назад");
+  const link = secure ? "Соединение защищено" : "Соединение не защищено";
+  const lock = secure ? "lock-keyhole" : "triangle-alert";
+  function control(k) {
+    const allowed = permissions[k] === "allow";
+    const name = names[k],
+      glyph =
+        (k === "video" ? "video" : "mic") +
+        (permissions[k] === "block" ? "-off" : "");
+    return (
+      '<div class="device">' +
+      button("site:device:" + k, glyph, name) +
+      '<button class="toggle" role="switch" aria-label="' +
+      name +
+      '" aria-checked="' +
+      allowed +
+      '" title="' +
+      labels[permissions[k] || "ask"] +
+      '" data-a="site:set:' +
+      k +
+      ":" +
+      (allowed ? "block" : "allow") +
+      '"></button>' +
+      '<button class="detail" aria-label="Настроить доступ — ' +
+      name +
+      '" data-a="site:device:' +
+      k +
+      '">' +
+      icon("chevron-right") +
+      "</button></div>"
+    );
+  }
+  const embedded = data.embedded
+    .map(
+      ({ site, allowed }) =>
+        "<p>Камера для " +
+        esc(site) +
+        "</p>" +
+        button(
+          "site:frameCamera:" +
+            encodeURIComponent(site) +
+            ":" +
+            (allowed ? "off" : "on"),
+          allowed ? "video-off" : "video",
+          allowed ? "Отозвать доступ" : "Разрешить на этой странице",
+        ) +
+        (allowed ? "<p>Повторите попытку без перезагрузки страницы.</p>" : ""),
+    )
+    .join("");
+  const controls = secure
+    ? control("video") +
+      control("audio") +
+      embedded +
+      '<button class="reset" data-a="site:reset">Сбросить разрешения</button>'
+    : "<p>Alliance блокирует камеру и микрофон на страницах HTTP.</p>";
+  let html;
+  switch (action) {
+    case "connection":
+      html =
+        back +
+        "<h3>" +
+        icon(lock) +
+        link +
+        "</h3><p>" +
+        esc(origin) +
+        "</p><p>" +
+        (secure
+          ? "Браузер открыл страницу по HTTPS. Соединение с сайтом зашифровано. Перед вводом пароля проверьте адрес сайта."
+          : "Страница открыта по HTTP без шифрования. Не вводите здесь пароли и данные карт.") +
+        "</p>";
+      break;
+    case "cookies":
+      html =
+        back +
+        "<h3>Файлы cookie и данные сайта</h3><p>Cookie для этой страницы — " +
+        count +
+        "</p><p>Очистка удалит cookie и локальные данные. Вы можете выйти из аккаунта на сайте и связанных поддоменах. Страница перезагрузится.</p>" +
+        button("site:clear", "trash-2", "Удалить данные сайта");
+      break;
+    case "device":
+      html =
+        back +
+        "<h3>" +
+        names[device] +
+        "</h3>" +
+        Object.entries(labels)
+          .map(([k, label]) =>
+            button(
+              "site:set:" + device + ":" + k,
+              (permissions[device] || "ask") === k ? "check" : "circle",
+              label,
+            ),
+          )
+          .join("");
+      break;
+    case "settings":
+      html =
+        back +
+        "<h3>Разрешения сайта</h3>" +
+        controls +
+        "<hr>" +
+        row("cookies", "cookie", "Файлы cookie и данные сайта");
+      break;
+    case "about":
+      html =
+        back +
+        "<h3>Об этой странице</h3><p>" +
+        esc(t.title) +
+        '</p><p class="page-url">' +
+        esc(t.url) +
+        "</p>" +
+        row("connection", lock, link);
+      break;
+    default:
+      html =
+        row("connection", lock, link) +
+        "<hr>" +
+        controls +
+        "<hr>" +
+        row("cookies", "cookie", "Файлы cookie и данные сайта") +
+        row("settings", "settings", "Настройки сайта") +
+        "<hr>" +
+        row("about", "info", "Об этой странице");
+      if (siteChanged)
+        html +=
+          "<p>Чтобы применить изменения к открытому сеансу, перезагрузите вкладки сайта.</p>" +
+          button("reload", "rotate-cw", "Перезагрузить страницу");
+  }
+  panel.style.setProperty(
+    "--site-left",
+    toolbar.security.getBoundingClientRect().left + "px",
+  );
+  show("site", esc(host), html);
+}
+let sleeping = false;
+const sleepDelay = () =>
+  localStorage.sleepDelay === "0"
+    ? 0
+    : localStorage.sleepDelay === "30"
+      ? 30
+      : 10;
+async function sleepTabs(force = false) {
+  if (sleeping) return 0;
+  sleeping = true;
+  let count = 0;
+  try {
+    for (const t of [...tabs]) {
+      const v = t.view,
+        href = t.url,
+        used = t.lastUsed;
+      if (
+        !v ||
+        !t.ready ||
+        t === current ||
+        t.offer ||
+        !href ||
+        t.err ||
+        t.loading ||
+        t.keep ||
+        (!force && (!sleepDelay() || Date.now() - used < sleepDelay() * 60000))
+      )
+        continue;
+      try {
+        const safe = await Promise.race([
+          desktop.guard({
+            action: "sleep",
+            id: v.getWebContentsId(),
+            url: href,
+          }),
+          new Promise((resolve) => setTimeout(() => resolve(false), 1200)),
+        ]);
+        if (
+          !safe ||
+          !tabs.includes(t) ||
+          t === current ||
+          t.view !== v ||
+          t.lastUsed !== used ||
+          t.loading ||
+          t.offer ||
+          t.keep ||
+          t.url !== href
+        )
+          continue;
+        t.view = null;
+        if (safe.scroll.some(Boolean))
+          t.wakeScroll = { url: href, scroll: safe.scroll };
+        t.ready = false;
+        t.asleep = true;
+        v.remove();
+        updateTab(t);
+        count++;
+      } catch {}
+    }
+    return count;
+  } finally {
+    sleeping = false;
+  }
+}
+setInterval(() => {
+  if (sleepDelay()) sleepTabs();
+}, 60000);
+async function guardPanel(action) {
+  const tab = current;
+  if (action === "nap") {
+    const n = await sleepTabs(true);
+    toast(
+      n ? "Выгружено вкладок — " + n : "Нет вкладок для безопасной выгрузки",
+    );
+    if (menu !== "guard") return;
+  }
+  if (action === "delay")
+    localStorage.sleepDelay = { 10: 30, 30: 0, 0: 10 }[sleepDelay()];
+  if (action === "keep") tab.keep = !tab.keep;
+  const id =
+    tab.ready && tab.url && !tab.err ? tab.view.getWebContentsId() : null;
+  const url = tab.url;
+  const result = await desktop.guard({ action, id, url });
+  if (current !== tab || tab.url !== url) return;
+  if (!result) return toast("Дождитесь загрузки страницы");
+  const { name, enabled, ad, threat, ads, threats } = result;
+  const fmt = (n) => n.toLocaleString("ru-RU");
+  show(
+    "guard",
+    "Защита и память",
+    '<div class="guard-summary">' +
+      icon("shield-check") +
+      "<div><strong>" +
+      esc(name || "Alliance") +
+      "</strong><p>" +
+      (threats
+        ? "Проверка угроз активна"
+        : "Базовый режим · база угроз недоступна") +
+      "</p></div></div>" +
+      (name
+        ? '<div class="guard-stats"><div><b>' +
+          fmt(ad) +
+          "</b>Реклама и трекеры</div><div><b>" +
+          fmt(threat) +
+          "</b>Угрозы</div></div><p>Запросы за время работы вкладки</p>" +
+          button(
+            "guard:toggle",
+            enabled ? "check" : "square",
+            "Блокировка рекламы",
+            enabled ? "Вкл" : "Выкл",
+          ) +
+          (action === "toggle"
+            ? button("reload", "rotate-cw", "Обновить страницу")
+            : "")
+        : "") +
+      "<p>HaGeZi · " +
+      (ads ? fmt(ads) + " рекламных доменов" : "встроенные правила") +
+      (threats ? " и " + fmt(threats) + " доменов угроз" : "") +
+      "</p><hr>" +
+      button(
+        "guard:delay",
+        "clock-3",
+        "Усыплять вкладки",
+        sleepDelay() ? sleepDelay() + " мин" : "Выкл",
+      ) +
+      (name
+        ? button(
+            "guard:keep",
+            tab.keep ? "check" : "square",
+            "Не усыплять эту вкладку",
+          )
+        : "") +
+      button("guard:nap", "moon", "Освободить память") +
+      "<p>Спящих вкладок — " +
+      tabs.filter((t) => t.asleep).length +
+      ". При выборе страница загрузится заново.</p>",
+  );
+}
 function run(action) {
+  if (action === "guard" || action.startsWith("guard:")) {
+    guardPanel(action.split(":")[1] || "info").catch(() =>
+      toast("Не удалось открыть защиту"),
+    );
+    return;
+  }
+  if (action === "site" || action.startsWith("site:")) {
+    sitePanel(action).catch(() =>
+      toast("Не удалось получить или изменить настройки сайта"),
+    );
+    return;
+  }
   if (featureAction(action)) return;
   const [a, arg] = action.split(":"),
     j = Number(arg),
@@ -875,6 +1233,26 @@ for (const id of ["bar", "search"])
 url.onfocus = () => url.select();
 url.onblur = () => (url.value = current.url);
 desktop.listen((kind, data, bg) => {
+  if (kind === "blocked") {
+    const t = tabs.find((tab) => {
+      try {
+        return tab.view?.getWebContentsId() === data.tab;
+      } catch {
+        return false;
+      }
+    });
+    if (!t) return;
+    t.err =
+      "Alliance заблокировал переход на " +
+      new URL(data.url).hostname +
+      ". Адрес найден в списке угроз или содержит скрытые данные входа.";
+    t.loading = false;
+    if (current === t) {
+      hide();
+      render();
+    }
+    return;
+  }
   if (kind === "navigate-history") {
     if (!editor.open && !act(data).disabled) act(data).click();
     return;

@@ -43,7 +43,15 @@
         ><button data-a="reload" data-i="rotate-cw" title="Обновить"></button
         ><button data-a="home" data-i="house" title="Главная"></button>
         <form id="bar">
-          <span id="security"></span
+          <button
+            type="button"
+            id="security"
+            data-a="site"
+            title="Сведения о сайте"
+            aria-label="Сведения о сайте"
+            aria-expanded="false"
+            disabled
+          ></button
           ><input
             id="url"
             autocomplete="off"
@@ -57,6 +65,12 @@
             title="Добавить в закладки (Ctrl+D)"
           ></button>
         </form>
+        <button
+          data-a="guard"
+          data-i="shield-check"
+          title="Защита и память"
+          aria-label="Защита и память"
+        ></button>
         <button data-a="extensions" data-i="puzzle" title="Расширения"></button
         ><button data-a="vault" data-i="key-round" title="Пароли"></button
         ><button data-a="downloads" data-i="download" title="Загрузки"></button

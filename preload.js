@@ -1,4 +1,10 @@
 const { contextBridge, ipcRenderer } = require("electron");
+if (process.argv.includes("--alliance-guest")) {
+  addEventListener("input", () => ipcRenderer.send("page-edited"), {
+    capture: true,
+    once: true,
+  });
+}
 if (
   process.isMainFrame &&
   ["https://www.faceit.com", "https://faceit.com"].includes(location.origin)
@@ -21,6 +27,8 @@ if (
   !process.argv.includes("--alliance-guest")
 ) {
   contextBridge.exposeInMainWorld("desktop", {
+    guard: (data) => ipcRenderer.invoke("guard", data),
+    site: (data) => ipcRenderer.invoke("site-panel", data),
     request: (action, data) => ipcRenderer.invoke("feature", action, data),
     control: (action, id) => ipcRenderer.send("control", action, id),
     listen: (fn) => ipcRenderer.on("event", (_, ...args) => fn(...args)),

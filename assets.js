@@ -13,7 +13,7 @@ const icons = {
     faceit.path +
     '"/></svg>',
 };
-for (const name of "puzzle user-round circle-user-round key-round cloud refresh-cw palette sparkles snowflake moon sun wind eye eye-off plus x minus square copy chevron-down chevron-right arrow-left arrow-right rotate-cw house star history download settings sliders-horizontal menu search globe ellipsis pencil check trash-2 external-link folder clock-3 shield-check lock-keyhole triangle-alert maximize panel-left mouse-pointer-2 image music-2".split(
+for (const name of "video video-off mic mic-off cookie info circle puzzle user-round circle-user-round key-round cloud refresh-cw palette sparkles snowflake moon sun wind eye eye-off plus x minus square copy chevron-down chevron-right arrow-left arrow-right rotate-cw house star history download settings sliders-horizontal menu search globe ellipsis pencil check trash-2 external-link folder clock-3 shield-check lock-keyhole triangle-alert maximize panel-left mouse-pointer-2 image music-2".split(
   " ",
 )) {
   icons[name] = fs

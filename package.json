@@ -1,6 +1,6 @@
 {
   "name": "alliance",
-  "version": "0.2.8",
+  "version": "0.3.0",
   "description": "",
   "main": "bootstrap.js",
   "scripts": {
