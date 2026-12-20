@@ -684,3 +684,29 @@ nav [data-a="guard"] svg {
   font-size: 23px;
   color: var(--accent);
 }
+.memory-modes {
+  margin: 10px 0 0;
+  padding: 4px;
+  border: none;
+  display: flex;
+  gap: 3px;
+}
+.memory-modes legend {
+  padding: 4px 6px;
+  font-weight: 600;
+}
+aside .memory-modes button {
+  flex: 1;
+  justify-content: center;
+  background: var(--hover);
+  height: 32px;
+  font-size: 13px;
+  padding: 0 4px;
+}
+aside .memory-modes button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--ink);
+}
+aside .mode-notice {
+  color: var(--accent);
+}

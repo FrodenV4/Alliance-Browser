@@ -1,10 +1,17 @@
 // Deterministic landscape. Each successive ridge adds finer terrain and nearer trees.
-function drawSky(scene = 0, c = document.querySelector("canvas")) {
-  const g = c.getContext("2d");
+function drawSky(
+  scene = 0,
+  c = document.querySelector("canvas"),
+  width = 2000,
+  height = 1200,
+) {
+  // The landscape is drawn once. Keep the path-heavy raster work off the GPU.
+  const g = c.getContext("2d", { alpha: false, willReadFrequently: true });
   const w = 2000,
     h = 1200;
-  c.width = w;
-  c.height = h;
+  if (c.width !== width) c.width = width;
+  if (c.height !== height) c.height = height;
+  g.setTransform(width / w, 0, 0, height / h, 0, 0);
   let seed = [870, 249, 117, 612][scene];
   function r() {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -200,32 +207,59 @@ function drawSky(scene = 0, c = document.querySelector("canvas")) {
 }
 
 if (typeof document === "undefined") {
-  self.onmessage = ({ data: scene }) => {
-    const surface = new OffscreenCanvas(2000, 1200);
-    drawSky(scene, surface);
+  self.onmessage = ({ data: { scene, width, height } }) => {
+    const surface = new OffscreenCanvas(width, height);
+    drawSky(scene, surface, width, height);
     const bitmap = surface.transferToImageBitmap();
     self.postMessage(bitmap, [bitmap]);
   };
 } else {
   // Keep landscape generation off the UI thread. Superseded jobs are cancelled.
   let worker = null,
+    releaseTimer,
+    resizeTimer,
     requested = -1,
     painted = -1;
   window.showLandscape = function (scene) {
     requested = scene;
     worker?.terminate();
     worker = null;
+    const canvas = document.querySelector("canvas");
+    clearTimeout(releaseTimer);
+    if (document.hidden || document.getElementById("home").hidden) {
+      releaseTimer = setTimeout(() => {
+        // Leave a small preview to cover the worker's first frame on return.
+        if (painted < 0 || canvas.width <= 320) return;
+        const preview = document.createElement("canvas");
+        preview.width = 320;
+        preview.height = 192;
+        preview
+          .getContext("2d", { alpha: false, willReadFrequently: true })
+          .drawImage(canvas, 0, 0, 320, 192);
+        canvas.width = 320;
+        canvas.height = 192;
+        canvas.getContext("2d").drawImage(preview, 0, 0);
+      }, 1200);
+      return;
+    }
+    const width = Math.min(
+      2000,
+      Math.ceil(canvas.clientWidth * devicePixelRatio),
+    );
+    const height = Math.min(
+      1200,
+      Math.ceil(canvas.clientHeight * devicePixelRatio),
+    );
     if (
-      document.hidden ||
-      document.getElementById("home").hidden ||
-      painted === scene
+      !width ||
+      !height ||
+      (painted === scene && canvas.width === width && canvas.height === height)
     )
       return;
-    const canvas = document.querySelector("canvas");
     const fallback = () => {
       worker?.terminate();
       worker = null;
-      drawSky(scene);
+      drawSky(scene, canvas, width, height);
       painted = scene;
     };
     try {
@@ -237,7 +271,9 @@ if (typeof document === "undefined") {
         }
         canvas.width = data.width;
         canvas.height = data.height;
-        canvas.getContext("2d").drawImage(data, 0, 0);
+        canvas
+          .getContext("2d", { alpha: false, willReadFrequently: true })
+          .drawImage(data, 0, 0);
         data.close();
         job.terminate();
         worker = null;
@@ -246,11 +282,17 @@ if (typeof document === "undefined") {
       job.onerror = () => {
         if (job === worker) fallback();
       };
-      job.postMessage(scene);
+      job.postMessage({ scene, width, height });
     } catch {
       fallback();
     }
   };
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (requested >= 0) showLandscape(requested);
+    }, 180);
+  });
   document.addEventListener("visibilitychange", () => {
     if (requested >= 0) showLandscape(requested);
   });

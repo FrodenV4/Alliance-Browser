@@ -41,17 +41,22 @@ server.listen(0, "127.0.0.1", async () => {
             "\n",
           ),
       );
-    app = await require("playwright-core")._electron.launch({
-      ...(process.env.PACKAGED
-        ? { executablePath: path.resolve("dist/Alliance/Alliance.exe") }
-        : { args: ["."] }),
-      env: { ...process.env, ALLIANCE_TEST_PROFILE: profile },
-    });
+    const launch = () =>
+      require("playwright-core")._electron.launch({
+        ...(process.env.PACKAGED
+          ? { executablePath: path.resolve("dist/Alliance/Alliance.exe") }
+          : { args: ["."] }),
+        env: { ...process.env, ALLIANCE_TEST_PROFILE: profile },
+      });
+    app = await launch();
     const page = await app.firstWindow();
     page.on("pageerror", console.error);
     page.setDefaultTimeout(6000);
     const click = (a) => page.click('[data-a="' + a + '"]');
     await page.waitForSelector(".tab");
+    await page.waitForFunction(
+      () => document.querySelector("canvas").width > 320,
+    );
     await page.evaluate((u) => navigate(u), base);
     await page.waitForFunction(() => current.ready && !current.loading);
     const hidden = () =>
@@ -100,6 +105,18 @@ server.listen(0, "127.0.0.1", async () => {
     assert.equal(await testHost("sub.risk.localhost"), false);
     await click("guard");
     await page.waitForSelector(".guard-stats");
+    await page.waitForFunction(
+      () => document.querySelector("canvas").width === 320,
+    );
+    await page.waitForSelector(
+      '[data-a="guard:mode:balanced"][aria-pressed=true]',
+    );
+    await click("guard:mode:compact");
+    await page.waitForSelector(".mode-notice");
+    assert.equal(
+      fs.readFileSync(path.join(profile, "memory-mode.txt"), "utf8"),
+      "compact",
+    );
     assert.deepEqual(await page.locator(".guard-stats b").allTextContents(), [
       "2",
       "1",
@@ -108,7 +125,7 @@ server.listen(0, "127.0.0.1", async () => {
       await page.waitForTimeout(300);
       await page.screenshot({
         path: process.env.PREVIEW,
-        clip: { x: 1010, y: 30, width: 390, height: 550 },
+        clip: { x: 1010, y: 30, width: 390, height: 760 },
       });
     }
     await click("guard:toggle");
@@ -139,6 +156,34 @@ server.listen(0, "127.0.0.1", async () => {
     );
     await page.waitForFunction(() => current.err);
     console.log("Filtered requests, CSS, exceptions, threat navigation OK");
+    await click("new");
+    await page.waitForFunction(
+      () => document.querySelector("canvas").width > 320,
+    );
+    await app.close();
+    app = await launch();
+    const next = await app.firstWindow();
+    await next.waitForSelector(".tab");
+    assert.equal(
+      await next.evaluate(
+        async () => (await desktop.guard({ action: "info" })).runningMode,
+      ),
+      "compact",
+    );
+    await next.click('[data-a="guard"]');
+    await next.click('[data-a="guard:mode:standard"]');
+    await next.waitForSelector(".mode-notice");
+    await app.close();
+    app = await launch();
+    assert.equal(
+      await app.evaluate(
+        ({ app }) =>
+          app.commandLine.hasSwitch("process-per-site") ||
+          app.commandLine.hasSwitch("enable-low-end-device-mode"),
+      ),
+      false,
+    );
+    console.log("Landscape restore and memory mode restart OK");
   } finally {
     await app?.close();
     server.close();

@@ -384,7 +384,7 @@ function navigate(href, t = current, restoring = false) {
   });
   on("page-favicon-updated", (e) => {
     if (!t.url || !e.favicons?.length) return;
-    t.favicons = e.favicons.slice(0, 4);
+    t.favicons = e.favicons.filter((src) => src.length < 700000).slice(0, 4);
     t.iconRevision = (t.iconRevision || 0) + 1;
   });
   on("did-navigate-in-page", (e) => {
@@ -860,7 +860,7 @@ async function sleepTabs(force = false) {
 setInterval(() => {
   if (sleepDelay()) sleepTabs();
 }, 60000);
-async function guardPanel(action) {
+async function guardPanel(action, mode) {
   const tab = current;
   if (action === "nap") {
     const n = await sleepTabs(true);
@@ -875,10 +875,22 @@ async function guardPanel(action) {
   const id =
     tab.ready && tab.url && !tab.err ? tab.view.getWebContentsId() : null;
   const url = tab.url;
-  const result = await desktop.guard({ action, id, url });
+  const result = await desktop.guard({ action, id, url, mode });
   if (current !== tab || tab.url !== url) return;
   if (!result) return toast("Дождитесь загрузки страницы");
   const { name, enabled, ad, threat, ads, threats } = result;
+  const modes = {
+    standard: "Обычный",
+    balanced: "Баланс",
+    compact: "Экономия",
+  };
+  const details = {
+    standard: "Стандартное распределение процессов Chromium.",
+    balanced:
+      "Вкладки одного сайта могут делить процесс. При его сбое они могут закрыться вместе.",
+    compact:
+      "Общий процесс для вкладок одного сайта и экономный режим Chromium. Тяжёлые страницы могут работать медленнее.",
+  };
   const fmt = (n) => n.toLocaleString("ru-RU");
   show(
     "guard",
@@ -912,6 +924,27 @@ async function guardPanel(action) {
       (ads ? fmt(ads) + " рекламных доменов" : "встроенные правила") +
       (threats ? " и " + fmt(threats) + " доменов угроз" : "") +
       "</p><hr>" +
+      '<fieldset class="memory-modes"><legend>Память загруженных вкладок</legend>' +
+      Object.entries(modes)
+        .map(
+          ([key, label]) =>
+            '<button data-a="guard:mode:' +
+            key +
+            '" aria-pressed="' +
+            (result.selectedMode === key) +
+            '">' +
+            label +
+            "</button>",
+        )
+        .join("") +
+      "</fieldset><p>" +
+      details[result.selectedMode] +
+      "</p>" +
+      (result.selectedMode !== result.runningMode
+        ? '<p class="mode-notice">Сейчас выбран режим «' +
+          modes[result.runningMode] +
+          "». Изменения вступят в силу после перезапуска Alliance.</p>"
+        : "") +
       button(
         "guard:delay",
         "clock-3",
@@ -933,7 +966,8 @@ async function guardPanel(action) {
 }
 function run(action) {
   if (action === "guard" || action.startsWith("guard:")) {
-    guardPanel(action.split(":")[1] || "info").catch(() =>
+    const [, sub, mode] = action.split(":");
+    guardPanel(sub || "info", mode).catch(() =>
       toast("Не удалось открыть защиту"),
     );
     return;

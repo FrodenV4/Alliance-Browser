@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="233" height="50" viewBox="0 0 233 50">
+  <title>Портативная версия ZIP</title>
+  <rect x="1" y="1" width="231" height="48" rx="14" stroke="#625586" fill="#241e39"/>
+  <path d="M20 28v5h18v-5m-9-12v12m-5-5 5 5 5-5" fill="none" stroke="#c6b5ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="132" y="30.5" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="bold" fill="#f7f3ff">Портативная версия</text>
+</svg>

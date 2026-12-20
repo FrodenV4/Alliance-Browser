@@ -17,9 +17,20 @@ async function build() {
     "app.ico",
     "NOTICE.txt",
     "README.md",
+    "GUIDE.md",
     "PERFORMANCE.md",
   ])
     fs.copyFileSync(file, dest + "/" + file);
+  const images = path.join(dest, "docs", "images");
+  fs.mkdirSync(images, { recursive: true });
+  for (const name of [
+    "home.jpg",
+    "appearance.jpg",
+    "memory.jpg",
+    "setup.svg",
+    "portable.svg",
+  ])
+    fs.copyFileSync(path.join("docs", "images", name), path.join(images, name));
   const exe = dir + "/Alliance.exe";
   fs.copyFileSync(dir + "/electron.exe", exe);
   fs.unlinkSync(dir + "/electron.exe");

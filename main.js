@@ -10,6 +10,23 @@ const {
 const path = require("node:path");
 if (process.env.ALLIANCE_TEST_PROFILE)
   app.setPath("userData", process.env.ALLIANCE_TEST_PROFILE);
+// Process policy must be set before Chromium initializes. Never cap the
+// renderer count or disable cross-site isolation to achieve consolidation.
+const modes = ["standard", "balanced", "compact"];
+const modeFile = path.join(app.getPath("userData"), "memory-mode.txt");
+function readMode() {
+  try {
+    const mode = require("node:fs").readFileSync(modeFile, "utf8").trim();
+    if (modes.includes(mode)) return mode;
+  } catch {}
+  return "balanced";
+}
+const runningMode = readMode();
+let selectedMode = runningMode;
+if (runningMode !== "standard")
+  app.commandLine.appendSwitch("process-per-site");
+if (runningMode === "compact")
+  app.commandLine.appendSwitch("enable-low-end-device-mode");
 const valid = (url) => /^https?:\/\//i.test(url);
 const faceit = (url) => /^https:\/\/(?:www\.)?faceit\.com(?:\/|$)/i.test(url);
 
@@ -631,7 +648,11 @@ app.on("window-all-closed", () => app.quit());
 function domainIndex(raw) {
   if (raw.length > 6000000 || !raw.startsWith("# Title: HaGeZi"))
     throw Error("format");
-  const offsets = new Uint32Array(1 << 19),
+  let lines = 1;
+  for (let i = raw.indexOf("\n"); i >= 0; i = raw.indexOf("\n", i + 1)) lines++;
+  // At most 60% load even when list metadata is missing or inaccurate.
+  const capacity = 2 ** Math.ceil(Math.log2(Math.min(lines, 300000) / 0.6));
+  const offsets = new Uint32Array(capacity),
     mask = offsets.length - 1;
   const hash = (name) => {
     let h = 2166136261;
@@ -829,7 +850,7 @@ function setupGuard({ host, sites, fs, mediaGrants, isActive }) {
   ipcMain.on("page-edited", (e) => {
     if (e.sender.hostWebContents === host) edited.add(e.sender);
   });
-  ipcMain.handle("guard", async (e, { action, id, url }) => {
+  ipcMain.handle("guard", async (e, { action, id, url, mode }) => {
     if (e.sender !== host || e.senderFrame !== host.mainFrame) return null;
     const wc = id ? require("electron").webContents.fromId(id) : null;
     if (
@@ -841,6 +862,11 @@ function setupGuard({ host, sites, fs, mediaGrants, isActive }) {
     )
       return null;
     const name = wc ? hostname(url) : "";
+    if (action === "mode" && modes.includes(mode)) {
+      fs.writeFileSync(modeFile + ".tmp", mode);
+      fs.renameSync(modeFile + ".tmp", modeFile);
+      selectedMode = mode;
+    }
     if (action === "sleep") {
       if (
         !wc ||
@@ -895,6 +921,8 @@ function setupGuard({ host, sites, fs, mediaGrants, isActive }) {
     return {
       name,
       enabled: !exceptions.has(name),
+      runningMode,
+      selectedMode,
       ad: counts.get(wc)?.ad || 0,
       threat: counts.get(wc)?.threat || 0,
       ads: lists.light?.size || 0,

@@ -94,19 +94,34 @@ function fetchFavicon(src) {
       const img = new Image();
       img.src = data;
       await img.decode();
+      if (
+        data.length > 32768 ||
+        img.naturalWidth > 128 ||
+        img.naturalHeight > 128
+      ) {
+        const c = document.createElement("canvas");
+        c.width = c.height = 64;
+        c.getContext("2d", { willReadFrequently: true }).drawImage(
+          img,
+          0,
+          0,
+          64,
+          64,
+        );
+        return c.toDataURL();
+      }
       return data;
     } catch {
       return "";
     }
   })();
+  // Large inline icon URLs otherwise remain live as keys after tabs close.
+  if (src.length > 8192) return task;
   faviconCache.set(src, task);
-  if (faviconCache.size > 100)
+  if (faviconCache.size > 64)
     faviconCache.delete(faviconCache.keys().next().value);
   task.then((data) => {
-    if (!data)
-      setTimeout(() => {
-        if (faviconCache.get(src) === task) faviconCache.delete(src);
-      }, 60000);
+    if (!data && faviconCache.get(src) === task) faviconCache.delete(src);
   });
   return task;
 }
@@ -163,7 +178,7 @@ async function paintIcon(el, href, sources = [], brand) {
       rememberIcon(u.origin, img);
     }
     if (src !== root && siteIcons.get(u.origin) !== src) {
-      siteIcons.set(u.origin, src);
+      siteIcons.set(u.origin, src.length > 8192 ? data : src);
       if (siteIcons.size > 100) siteIcons.delete(siteIcons.keys().next().value);
       for (const tile of document.querySelectorAll(".tile[data-origin]")) {
         if (tile.dataset.origin === u.origin) {
