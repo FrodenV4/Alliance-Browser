@@ -981,18 +981,42 @@ function setupTor({ host, sites, fs, send }) {
     marker = path.join(root, "tor-on"),
     folder = path.join(root, "tor-client"),
     exe = path.join(folder, "tor", "tor.exe");
+  const countryFile = path.join(root, "tor-country.txt");
+  const countries =
+    "US NL DE SE AT FR RO NO CH PL SG DK FI BA IT CZ IS UA BG HU GB ZA HK ID CA MD LT MY RS VN HR TW CL EE PE VG NZ AZ SC AU JP ES CR MX SI LU TR AE CY IL KR BE BD".split(
+      " ",
+    );
+  let selected = "auto";
+  try {
+    const saved = fs.readFileSync(countryFile, "utf8").trim();
+    if (countries.includes(saved)) selected = saved;
+  } catch {}
+  const geoFiles = {
+    geoip: "7a86edc26ee017a58775a5370b0d27274203288c860134aae23b7fc6ca35801b",
+    geoip6: "f0ebeade3ff4859d5508654417be7dfd6e93c6570f9aa491399a95c46199e263",
+  };
   const icons = session.fromPartition("alliance-icons");
   let test;
   const waiting = new Set();
-  const digest = (buf) => createHash("sha256").update(buf).digest("hex");
-  const trusted = async () => {
+  const trusted = async (dir) => {
     try {
-      return digest(await fs.promises.readFile(exe)) === clientHash;
+      for (const [file, expected] of [
+        ["tor/tor.exe", clientHash],
+        ...Object.entries(geoFiles).map(([n, h]) => ["data/" + n, h]),
+      ]) {
+        const hash = createHash("sha256");
+        for await (const chunk of fs.createReadStream(path.join(dir, file)))
+          hash.update(chunk);
+        if (hash.digest("hex") !== expected) return false;
+      }
+      return true;
     } catch {
       return false;
     }
   };
   let state = {
+    selected,
+    countries,
     phase: fs.existsSync(marker) ? "starting" : "off",
     message: "",
     progress: 0,
@@ -1002,8 +1026,8 @@ function setupTor({ host, sites, fs, send }) {
     child,
     closing = false,
     queue = Promise.resolve();
-  function report(phase, message = "", progress = 0) {
-    state = { phase, message, progress };
+  function report(phase, message = "", progress = 0, details = {}) {
+    state = { phase, message, progress, selected, countries, ...details };
     if (!closing) send("tor-state", state);
     if (!closing && !blocked()) {
       for (const fn of waiting) queueMicrotask(fn);
@@ -1041,7 +1065,7 @@ function setupTor({ host, sites, fs, send }) {
     );
   }
   async function install(signal) {
-    if (await trusted()) return;
+    if (await trusted(folder)) return;
     signal.throwIfAborted();
     report("download", "Загрузка Tor · 24 МБ");
     const archive = "tor-expert-bundle-windows-x86_64-" + version + ".tar.gz";
@@ -1092,6 +1116,8 @@ function setupTor({ host, sites, fs, send }) {
           "-xf",
           packed,
           "tor/tor.exe",
+          "data/geoip",
+          "data/geoip6",
           "docs/tor.txt",
           "docs/libevent.txt",
           "docs/openssl.txt",
@@ -1100,10 +1126,15 @@ function setupTor({ host, sites, fs, send }) {
         { cwd: temp, windowsHide: true, signal, timeout: 30000 },
       );
       const binary = path.join(temp, "tor", "tor.exe");
-      if (digest(await fs.promises.readFile(binary)) !== clientHash)
-        throw Error("integrity");
+      if (!(await trusted(temp))) throw Error("integrity");
       signal.throwIfAborted();
       await fs.promises.mkdir(path.dirname(exe), { recursive: true });
+      await fs.promises.mkdir(path.join(folder, "data"), { recursive: true });
+      for (const n of Object.keys(geoFiles))
+        await fs.promises.rename(
+          path.join(temp, "data", n),
+          path.join(folder, "data", n),
+        );
       await fs.promises.cp(path.join(temp, "docs"), path.join(folder, "docs"), {
         recursive: true,
       });
@@ -1131,6 +1162,13 @@ function setupTor({ host, sites, fs, send }) {
           "--ignore-missing-torrc",
           "--DataDirectory",
           path.join(folder, "state"),
+          "--GeoIPFile",
+          path.join(folder, "data", "geoip"),
+          "--GeoIPv6File",
+          path.join(folder, "data", "geoip6"),
+          ...(selected === "auto"
+            ? []
+            : ["--ExitNodes", "{" + selected.toLowerCase() + "}"]),
           "--SocksPort",
           "auto",
           "--ClientOnly",
@@ -1187,6 +1225,77 @@ function setupTor({ host, sites, fs, send }) {
       });
     });
   }
+  // Tor ships sorted IP ranges. Read a few rows at a time without retaining
+  // the databases in memory or disclosing the exit address to another service.
+  async function locate(ip) {
+    const ipv4 = require("node:net").isIP(ip) === 4;
+    function number(value) {
+      if (ipv4)
+        return value.includes(".")
+          ? value.split(".").reduce((n, v) => n * 256 + Number(v), 0)
+          : Number(value);
+      const [a, b = ""] = new URL("http://[" + value + "]/").hostname
+        .slice(1, -1)
+        .split("::");
+      const left = a ? a.split(":") : [],
+        right = b ? b.split(":") : [];
+      return [
+        ...left,
+        ...Array(8 - left.length - right.length).fill("0"),
+        ...right,
+      ]
+        .map((h) => h.padStart(4, "0"))
+        .join("");
+    }
+    const target = number(ip),
+      buf = Buffer.alloc(256);
+    const f = await fs.promises.open(
+      path.join(folder, "data", ipv4 ? "geoip" : "geoip6"),
+      "r",
+    );
+    try {
+      let lo = 0,
+        hi = (await f.stat()).size;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2),
+          pos = Math.max(0, mid - 128);
+        const { bytesRead } = await f.read(buf, 0, buf.length, pos);
+        const data = buf.toString("ascii", 0, bytesRead);
+        const start = data.lastIndexOf("\n", mid - pos - 1) + 1;
+        let end = data.indexOf("\n", mid - pos);
+        if (end < 0) end = bytesRead;
+        const row = data.slice(start, end).trim();
+        if (!row || row.startsWith("#")) {
+          lo = pos + end + 1;
+          continue;
+        }
+        const [first, last, code] = row.split(",");
+        if (target < number(first)) hi = pos + start;
+        else if (target > number(last)) lo = pos + end + 1;
+        else return /^[A-Z]{2}$/.test(code) ? code : "";
+      }
+      return "";
+    } finally {
+      await f.close();
+    }
+  }
+  async function probe(signal) {
+    const reply = await test.fetch("https://check.torproject.org/api/ip", {
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+    });
+    if (!reply.ok) throw Error("check");
+    const { IsTor, IP } = await reply.json();
+    if (IsTor !== true || !require("node:net").isIP(IP))
+      throw Error("invalidExit");
+    const country = await locate(IP);
+    signal.throwIfAborted();
+    if (!child) throw Error("client");
+    if (selected !== "auto" && country !== selected) throw Error("country");
+    return { ip: IP, country, checkedAt: Date.now() };
+  }
   async function connect(signal) {
     try {
       await configure(1);
@@ -1198,16 +1307,9 @@ function setupTor({ host, sites, fs, send }) {
       signal.throwIfAborted();
       report("checking", "Проверка маршрута Tor");
       await configure(port);
-      const reply = await test.fetch("https://check.torproject.org/api/ip", {
-        credentials: "omit",
-        cache: "no-store",
-        redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
-      });
-      if (!reply.ok || (await reply.json()).IsTor !== true || !child)
-        throw Error("check");
+      const exit = await probe(signal);
       signal.throwIfAborted();
-      report("on", "Tor подключён. Обновите уже открытые страницы.");
+      report("on", "Tor подключён. Обновите уже открытые страницы.", 0, exit);
     } catch (err) {
       stop();
       if (signal.aborted || closing) return;
@@ -1220,7 +1322,12 @@ function setupTor({ host, sites, fs, send }) {
           client: "Клиент Tor остановлен.",
           timeout: "Tor не смог подключиться вовремя.",
           route: "Не удалось настроить прокси.",
-        }[err.message] || "Не удалось подтвердить соединение с Tor.";
+          country:
+            "Страна выхода не совпала. Выберите другую страну или автоматический режим.",
+        }[err.message] ||
+        (selected === "auto"
+          ? "Не удалось подтвердить соединение с Tor."
+          : "Нет подтверждённого выхода в выбранной стране. Попробуйте другую.");
       report("failed", message + " Запросы сайтов остановлены.");
     }
   }
@@ -1251,9 +1358,56 @@ function setupTor({ host, sites, fs, send }) {
     e.returnValue =
       e.sender === host && e.senderFrame === host.mainFrame ? state : null;
   });
-  ipcMain.handle("tor-toggle", (e, action) => {
+  ipcMain.handle("tor-toggle", (e, action, code) => {
     if (e.sender !== host || e.senderFrame !== host.mainFrame) return;
-    if (action === "on" && ["off", "failed"].includes(state.phase)) {
+    if (
+      action === "country" &&
+      (code === "auto" || countries.includes(code)) &&
+      code !== selected &&
+      ["on", "off", "failed"].includes(state.phase)
+    ) {
+      fs.writeFileSync(countryFile + ".tmp", code);
+      fs.renameSync(countryFile + ".tmp", countryFile);
+      selected = code;
+      if (state.phase === "off") report("off");
+      else {
+        attempt?.abort();
+        stop();
+        enable();
+      }
+    } else if (
+      action === "refresh" &&
+      state.phase === "on" &&
+      !state.refreshing
+    ) {
+      const { signal } = attempt;
+      const last = {
+        ip: state.ip,
+        country: state.country,
+        checkedAt: state.checkedAt,
+      };
+      report("on", "", 0, { ...last, refreshing: true });
+      queue = queue.then(async () => {
+        try {
+          const exit = await probe(signal);
+          if (!signal.aborted && child) report("on", "", 0, exit);
+        } catch (err) {
+          if (signal.aborted || !child) return;
+          if (!["invalidExit", "country"].includes(err.message)) {
+            report("on", "", 0, { ...last, stale: true });
+            return;
+          }
+          report("checking", "Перепроверка маршрута");
+          stop();
+          await configure(1).catch(() => {});
+          if (!signal.aborted)
+            report(
+              "failed",
+              "Проверка выхода не удалась. Запросы сайтов остановлены.",
+            );
+        }
+      });
+    } else if (action === "on" && ["off", "failed"].includes(state.phase)) {
       fs.writeFileSync(marker, "1");
       enable();
     } else if (action === "off" && !["off", "stopping"].includes(state.phase))

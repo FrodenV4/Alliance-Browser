@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/tag/v0.3.2"><strong>Alliance 0.3.2</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/tag/v0.3.3"><strong>Alliance 0.3.3</strong></a> &nbsp; · &nbsp;
   <a href="GUIDE.md">Руководство</a> &nbsp; · &nbsp;
   <a href="PERFORMANCE.md">Тесты памяти</a> &nbsp; · &nbsp;
   <a href="https://github.com/FrodenV4/Alliance-Browser/releases">Все версии</a>
@@ -10,15 +10,17 @@
 <h3 align="center">Браузер для Windows с живыми фонами, защитой от трекеров и управлением памятью вкладок</h3>
 
 <p align="center">
-  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.2/Alliance-Setup-0.3.2-x64.exe"><img src="docs/images/setup.svg" width="264" alt="Скачать установщик для Windows x64"></a>
+  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.3/Alliance-Setup-0.3.3-x64.exe"><img src="docs/images/setup.svg" width="264" alt="Скачать установщик для Windows x64"></a>
   &nbsp;
-  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.2/Alliance-Windows-x64.zip"><img src="docs/images/portable.svg" width="233" alt="Скачать портативную версию ZIP"></a>
+  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.3/Alliance-Windows-x64.zip"><img src="docs/images/portable.svg" width="233" alt="Скачать портативную версию ZIP"></a>
 </p>
 <p align="center"><sub>Windows 10 и 11 · x64 · Electron и Chromium · Русский интерфейс</sub></p>
 
-## Новое в 0.3.2 · Прокси Tor
+## Новое в 0.3.3 · Выбор страны в Tor
 
-Нажмите **Tor** рядом с адресной строкой и дождитесь зелёного индикатора. При первом включении Alliance скачает и проверит компонент Tor Project (около 24 МБ). Если соединение оборвётся, браузер приостановит запросы сайтов до повторного подключения или выключения Tor.
+Нажмите стрелку рядом с **Tor** и выберите страну выхода или оставьте автоматический режим. Alliance запомнит выбор. В панели можно проверить и скопировать выходной IP, увидеть страну и время проверки через Tor Check. Другие сайты могут видеть другой IP.
+
+Включите **Tor** и дождитесь зелёного индикатора. При первом включении Alliance скачает и проверит компонент Tor Project (около 24 МБ). Если соединение оборвётся, браузер приостановит запросы сайтов до повторного подключения или выключения Tor.
 
 Переключатель действует только в Alliance. Он не меняет подключение Windows, игр и других приложений. [Как работает Tor и какие есть ограничения](GUIDE.md#прокси-tor)
 

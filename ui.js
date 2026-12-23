@@ -63,6 +63,14 @@ const tabs = [],
   panel = $("aside"),
   url = $("#url");
 let route = desktop.torInitial;
+const regionNames = new Intl.DisplayNames(["ru"], { type: "region" });
+function countryName(code) {
+  return code === "auto"
+    ? "Автоматически"
+    : code
+      ? regionNames.of(code)
+      : "Не определена";
+}
 const waitingForTor = () => route.phase !== "on" && route.phase !== "off";
 function displayRoute(data, announce = true) {
   route = data;
@@ -73,6 +81,17 @@ function displayRoute(data, announce = true) {
   el.setAttribute("aria-checked", String(phase !== "off"));
   el.querySelector("span").textContent =
     phase === "failed" ? "Tor !" : data.progress ? data.progress + "%" : "Tor";
+  const details = $("#torDetails");
+  details.innerHTML =
+    (phase === "on" && data.country ? esc(data.country) : "") +
+    icon("chevron-down");
+  details.title =
+    phase === "on"
+      ? countryName(data.country) +
+        " · " +
+        data.ip +
+        " · Проверить IP или сменить страну"
+      : "Страна выхода Tor · " + countryName(data.selected);
   el.title =
     phase === "off"
       ? "Включить Tor для сайтов Alliance. Первый запуск скачает 24 МБ. Системный IP не меняется."
@@ -94,25 +113,61 @@ function displayRoute(data, announce = true) {
           if (t === current) render();
         }
       }
-    toast(data.message);
+    if (data.message) toast(data.message);
   }
   if (menu === "torPanel") torPanel();
 }
 function torPanel() {
   const phase = route.phase;
+  const options = [
+    "auto",
+    ...route.countries
+      .slice()
+      .sort((a, b) => countryName(a).localeCompare(countryName(b), "ru")),
+  ]
+    .map(
+      (code) =>
+        '<option value="' +
+        code +
+        '" ' +
+        (route.selected === code ? "selected" : "") +
+        ">" +
+        esc(countryName(code)) +
+        (code === "auto" ? "" : " · " + code) +
+        "</option>",
+    )
+    .join("");
   show(
     "torPanel",
     "Прокси Tor",
-    '<div class="group"><p>' +
-      esc(
-        phase === "on"
-          ? "Подключение проверено через Tor Project."
-          : phase === "off"
-            ? "Выключен"
-            : route.message,
-      ) +
-      (route.progress ? " · " + route.progress + "%" : "") +
-      "</p></div>" +
+    '<label class="tor-label" for="torCountry">Страна выхода</label><select id="torCountry" ' +
+      (!["on", "off", "failed"].includes(phase) ? "disabled" : "") +
+      ">" +
+      options +
+      "</select>" +
+      (phase === "on"
+        ? '<div class="tor-exit"><div class="row">' +
+          icon("globe") +
+          "<strong>" +
+          esc(countryName(route.country)) +
+          '</strong><small>Подключено</small></div><div class="row"><code id="torIP">' +
+          esc(route.ip) +
+          '</code><button data-a="torCopy" title="Копировать IP" aria-label="Копировать IP">' +
+          icon("copy") +
+          '</button></div><div class="row"><small>Проверено в ' +
+          new Date(route.checkedAt).toLocaleTimeString("ru-RU") +
+          "</small>" +
+          (route.refreshing
+            ? "<small>Проверка…</small>"
+            : button("torRefresh", "refresh-cw", "Проверить IP")) +
+          "</div></div>" +
+          (route.stale
+            ? "<p>Сервис проверки недоступен. Показаны последние полученные данные.</p>"
+            : "")
+        : '<p role="status">' +
+          esc(phase === "off" ? "Tor выключен" : route.message) +
+          (route.progress ? " · " + route.progress + "%" : "") +
+          "</p>") +
       (phase === "failed"
         ? button("torRetry", "refresh-cw", "Повторить подключение")
         : "") +
@@ -123,8 +178,20 @@ function torPanel() {
             "globe",
             phase === "off" ? "Включить Tor" : "Выключить Tor",
           )) +
-      "<p>При первом включении Alliance скачает Tor (24 МБ). Переключатель сохранит положение после перезапуска.</p><p>Через Tor идут запросы сайтов в Alliance. Другие приложения и загрузка списков защиты используют обычную сеть.</p><p>Сайты по-прежнему могут узнать вас по аккаунту и cookie. Переключение может прервать звонки и загрузки.</p>",
+      (phase === "on"
+        ? "<p>Показан IP выхода по данным Tor Check. Другие сайты могут видеть другой адрес. При смене страны Tor переподключится.</p>"
+        : "<p>При первом подключении или обновлении базы стран Alliance скачает пакет Tor (24 МБ). Выбор сохранится после перезапуска.</p>") +
+      "<p>Tor работает только для сайтов Alliance. Переключение может прервать звонки и загрузки. Выбор одной страны ограничивает число доступных узлов.</p>",
   );
+  $("#torCountry").onchange = async (e) => {
+    const code = e.target.value;
+    try {
+      await desktop.tor("country", code);
+    } catch {
+      torPanel();
+      toast("Не удалось сохранить страну Tor");
+    }
+  };
 }
 displayRoute(route, false);
 let current,
@@ -1043,7 +1110,19 @@ async function guardPanel(action, mode) {
   );
 }
 function run(action) {
-  if (action === "torPanel") return torPanel();
+  if (action === "torRefresh")
+    return desktop.tor("refresh").catch(() => toast("Ошибка проверки IP"));
+  if (action === "torCopy" && route.ip)
+    return navigator.clipboard.writeText(route.ip).then(
+      () => toast("IP скопирован"),
+      () => toast("Не удалось скопировать IP"),
+    );
+  if (action === "torPanel") {
+    torPanel();
+    if (route.phase === "on" && Date.now() - route.checkedAt > 60000)
+      run("torRefresh");
+    return;
+  }
   if (action === "tor" && route.phase === "failed") return torPanel();
   if (action === "tor" || action === "torRetry" || action === "torOff") {
     const enable =

@@ -711,6 +711,8 @@ aside .mode-notice {
   color: var(--accent);
 }
 #torSwitch {
+  border-top-right-radius: 5px;
+  border-bottom-right-radius: 5px;
   min-width: 67px;
   gap: 6px;
   height: 28px;
@@ -754,4 +756,69 @@ aside .mode-notice {
 }
 #torSwitch[data-phase="failed"] b {
   background: #c8515e;
+}
+#torDetails {
+  margin-left: -2px;
+  height: 28px;
+  border-radius: 5px 14px 14px 5px;
+  background: var(--hover);
+  font-size: 12px;
+  gap: 3px;
+  min-width: 28px;
+  padding: 0 7px;
+}
+#torDetails:hover {
+  color: var(--accent);
+}
+#torDetails svg {
+  width: 14px;
+}
+.tor-label {
+  display: block;
+  margin: 6px 6px 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+#torCountry {
+  width: 100%;
+  font: inherit;
+  background: #171723;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  cursor: pointer;
+}
+#torCountry:focus {
+  outline: 2px solid var(--accent);
+}
+.tor-exit {
+  padding: 14px 12px 7px;
+  background: var(--hover);
+  border-radius: 14px;
+  margin: 12px 0;
+}
+.tor-exit .row {
+  gap: 8px;
+  justify-content: space-between;
+}
+.tor-exit .row:first-child {
+  color: #8ce4bf;
+}
+.tor-exit strong,
+.tor-exit code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tor-exit code {
+  user-select: text;
+  font-size: 15px;
+}
+.tor-exit .row:last-child {
+  color: var(--muted);
+  font-size: 13px;
+}
+.tor-exit .row button {
+  height: 36px;
 }

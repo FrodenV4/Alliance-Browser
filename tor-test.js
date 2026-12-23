@@ -29,8 +29,11 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), "Alliance-route-"));
       { timeout: 155000 },
     );
     const status = await page.evaluate(() => route);
-    assert.equal(status.phase, "on", JSON.stringify(status));
-    console.log("Tor connected");
+    assert.equal(status.phase, "on", status.message);
+    assert(require("node:net").isIP(status.ip));
+    if (status.selected !== "auto")
+      assert.equal(status.country, status.selected);
+    console.log("Tor connected", status.country);
   };
   const check = async () =>
     app.evaluate(async ({ session }) => {
@@ -45,6 +48,10 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), "Alliance-route-"));
   try {
     await launch();
     await phase("off");
+    await page.click("#torDetails");
+    await page.selectOption("#torCountry", "DE");
+    await page.waitForFunction(() => route.selected === "DE");
+    await page.click("#torDetails");
     await page.click("#torSwitch");
     await page.waitForFunction(() => route.phase !== "off");
     await page.evaluate(() => navigate("https://check.torproject.org/api/ip"));
@@ -77,6 +84,26 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), "Alliance-route-"));
       ),
     );
     console.log("Webview verified by Tor Project and RTC policy OK");
+    await page.click("#torDetails");
+    assert.equal(
+      await page.innerText("#torIP"),
+      await page.evaluate(() => route.ip),
+    );
+    const stamp = await page.evaluate(() => route.checkedAt);
+    await page.click('[data-a="torRefresh"]');
+    await page.waitForFunction(
+      (t) => route.checkedAt > t || route.phase === "failed",
+      stamp,
+      { timeout: 40000 },
+    );
+    await connected();
+    await page.selectOption("#torCountry", "NL");
+    await page.waitForFunction(() => route.selected === "NL");
+    await connected();
+    if (process.env.TOR_PREVIEW)
+      await page.locator("aside").screenshot({
+        path: process.env.TOR_PREVIEW,
+      });
     await app.evaluate(
       (_, file) => {
         const proc = process
@@ -111,9 +138,14 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), "Alliance-route-"));
     await app.close();
     await launch();
     await connected();
+    assert.equal(await page.evaluate(() => route.selected), "NL");
     assert.equal(await check(), true);
     await page.click("#torSwitch");
     await phase("off");
+    assert.equal(await page.evaluate(() => route.ip), undefined);
+    await page.click("#torDetails");
+    await page.selectOption("#torCountry", "auto");
+    await page.waitForFunction(() => route.selected === "auto");
     assert.equal(await check(), false);
     await page.click("#torSwitch");
     await page.waitForFunction(() => route.phase !== "off");
