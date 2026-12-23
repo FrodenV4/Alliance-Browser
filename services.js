@@ -3,7 +3,7 @@ const fs = require("node:fs"),
   path = require("node:path"),
   crypto = require("node:crypto");
 const sync = require("./sync");
-module.exports = async function (win, sites, send) {
+module.exports = async function (win, sites, send, tor) {
   const root = app.getPath("userData"),
     config = path.join(root, "features.json"),
     vault = path.join(root, "vault.bin");
@@ -338,6 +338,10 @@ module.exports = async function (win, sites, send) {
     save();
   }
   const periodic = () => {
+    if (source === "github" && tor.blocked()) {
+      tor.whenConnected(periodic);
+      return;
+    }
     if (source !== "off" && !job && phase !== "ready") check();
   };
   if (source === "folder") periodic();

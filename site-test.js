@@ -65,7 +65,9 @@ const profile = fs.mkdtempSync(
         clip: { x: 10, y: 40, width: 535, height: 465 },
       });
     await click("site:set:video:allow");
-    await page.waitForSelector("[role=switch][aria-checked=true]");
+    await page.waitForSelector(
+      "aside.site-panel [role=switch][aria-checked=true]",
+    );
     const rules = () =>
       JSON.parse(
         fs.readFileSync(path.join(profile, "site-permissions.json"), "utf8"),
@@ -175,7 +177,9 @@ const profile = fs.mkdtempSync(
     );
     await open("https://other.test/");
     assert.equal(
-      await page.locator("[role=switch][aria-checked=true]").count(),
+      await page
+        .locator("aside.site-panel [role=switch][aria-checked=true]")
+        .count(),
       0,
     );
     await click("site:device:audio");
@@ -198,7 +202,10 @@ const profile = fs.mkdtempSync(
     );
     assert.deepEqual(cookies, ["other.test"]);
     await open("http://example.com/");
-    assert.equal(await page.locator("[role=switch]").count(), 0);
+    assert.equal(
+      await page.locator("aside.site-panel [role=switch]").count(),
+      0,
+    );
     await click("site:connection");
     await page.waitForSelector("aside h3");
     assert.match(await page.innerText("aside p"), /^http:/);

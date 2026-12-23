@@ -195,7 +195,9 @@ app.whenReady().then(async () => {
     }
   };
   const mediaGrants = new WeakMap();
+  const tor = setupTor({ host, sites, fs, send });
   const guard = setupGuard({
+    tor,
     host,
     sites,
     fs,
@@ -536,6 +538,7 @@ app.whenReady().then(async () => {
   shortcuts(host);
   host.on("did-attach-webview", (_, wc) => {
     shortcuts(wc);
+    tor.applyRTC(wc);
     guard.attach(wc);
     wc.on("did-navigate", () => {
       gestures.delete(wc);
@@ -638,7 +641,7 @@ app.whenReady().then(async () => {
   for (const ev of ["maximize", "unmaximize"])
     win.on(ev, () => send("max", win.isMaximized()));
   win.on("ready-to-show", () => win.show());
-  await require("./services")(win, sites, send);
+  await require("./services")(win, sites, send, tor);
   win.loadFile(path.join(__dirname, "index.html"));
 });
 app.on("window-all-closed", () => app.quit());
@@ -695,7 +698,7 @@ function domainIndex(raw) {
     },
   };
 }
-function setupGuard({ host, sites, fs, mediaGrants, isActive }) {
+function setupGuard({ host, sites, fs, mediaGrants, isActive, tor }) {
   const dir = path.join(app.getPath("userData"), "filters");
   fs.mkdirSync(dir, { recursive: true });
   const settings = path.join(dir, "exceptions.json");
@@ -798,6 +801,7 @@ function setupGuard({ host, sites, fs, mediaGrants, isActive }) {
     .webRequest.onBeforeRequest(
       { urls: ["http://*/*", "https://*/*"] },
       (d, done) => {
+        if (tor.blocked()) return done({ cancel: true });
         const name = hostname(d.url),
           kind = category(name);
         done({
@@ -810,6 +814,7 @@ function setupGuard({ host, sites, fs, mediaGrants, isActive }) {
   sites.webRequest.onBeforeRequest(
     { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] },
     (d, done) => {
+      if (tor.blocked()) return done({ cancel: true });
       const wc = d.webContents;
       let reason = "";
       try {
@@ -958,6 +963,320 @@ function setupGuard({ host, sites, fs, mediaGrants, isActive }) {
         return true;
       }
       return false;
+    },
+  };
+}
+
+// Browser-only transport. Keep the signed update compatible with the original
+// launcher: the optional Tor client lives in the profile, outside the bundle.
+function setupTor({ host, sites, fs, send }) {
+  const { spawn, execFile } = require("node:child_process"),
+    { createHash } = require("node:crypto");
+  const version = "16.0.4",
+    archiveHash =
+      "a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9",
+    clientHash =
+      "67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43";
+  const root = app.getPath("userData"),
+    marker = path.join(root, "tor-on"),
+    folder = path.join(root, "tor-client"),
+    exe = path.join(folder, "tor", "tor.exe");
+  const icons = session.fromPartition("alliance-icons");
+  let test;
+  const waiting = new Set();
+  const digest = (buf) => createHash("sha256").update(buf).digest("hex");
+  const trusted = async () => {
+    try {
+      return digest(await fs.promises.readFile(exe)) === clientHash;
+    } catch {
+      return false;
+    }
+  };
+  let state = {
+    phase: fs.existsSync(marker) ? "starting" : "off",
+    message: "",
+    progress: 0,
+  };
+  const blocked = () => state.phase !== "off" && state.phase !== "on";
+  let attempt,
+    child,
+    closing = false,
+    queue = Promise.resolve();
+  function report(phase, message = "", progress = 0) {
+    state = { phase, message, progress };
+    if (!closing) send("tor-state", state);
+    if (!closing && !blocked()) {
+      for (const fn of waiting) queueMicrotask(fn);
+      waiting.clear();
+    }
+  }
+  function applyRTC(wc) {
+    wc.setWebRTCIPHandlingPolicy(
+      state.phase === "off" ? "default" : "disable_non_proxied_udp",
+    );
+  }
+  function updateRTC() {
+    for (const wc of require("electron").webContents.getAllWebContents())
+      if (wc.hostWebContents === host && wc.session === sites) applyRTC(wc);
+  }
+  async function configure(port) {
+    test ??= session.fromPartition("alliance-tor-probe");
+    const sessions = [sites, icons, test];
+    const config = port
+      ? {
+          mode: "fixed_servers",
+          proxyRules: "socks5://127.0.0.1:" + port,
+          proxyBypassRules: "<-loopback>",
+        }
+      : { mode: "system" };
+    await Promise.all(
+      sessions.map(async (s) => {
+        await s.setProxy(config);
+        await s.closeAllConnections();
+        if (port) {
+          const route = await s.resolveProxy("https://check.torproject.org/");
+          if (route !== "SOCKS5 127.0.0.1:" + port) throw Error("route");
+        }
+      }),
+    );
+  }
+  async function install(signal) {
+    if (await trusted()) return;
+    signal.throwIfAborted();
+    report("download", "Загрузка Tor · 24 МБ");
+    const archive = "tor-expert-bundle-windows-x86_64-" + version + ".tar.gz";
+    const temp = await fs.promises.mkdtemp(path.join(root, "tor-setup-"));
+    const packed = path.join(temp, "bundle.tar.gz");
+    try {
+      let verified = false;
+      for (const base of [
+        "https://dist.torproject.org/torbrowser/",
+        "https://archive.torproject.org/tor-package-archive/torbrowser/",
+      ]) {
+        try {
+          const response = await require("electron").net.fetch(
+            base + version + "/" + archive,
+            {
+              credentials: "omit",
+              redirect: "error",
+              cache: "no-store",
+              signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
+            },
+          );
+          if (!response.ok || !response.body) continue;
+          const hash = createHash("sha256");
+          let size = 0;
+          const output = await fs.promises.open(packed, "w");
+          try {
+            for await (const chunk of response.body) {
+              size += chunk.length;
+              if (size > 30000000) throw Error("size");
+              hash.update(chunk);
+              await output.writeFile(chunk);
+            }
+          } finally {
+            await output.close();
+          }
+          if (hash.digest("hex") !== archiveHash) throw Error("integrity");
+          verified = true;
+          break;
+        } catch (err) {
+          signal.throwIfAborted();
+          if (err.message === "integrity") throw err;
+        }
+      }
+      if (!verified) throw Error("download");
+      await require("node:util").promisify(execFile)(
+        path.join(process.env.SystemRoot, "System32", "tar.exe"),
+        [
+          "-xf",
+          packed,
+          "tor/tor.exe",
+          "docs/tor.txt",
+          "docs/libevent.txt",
+          "docs/openssl.txt",
+          "docs/zlib.txt",
+        ],
+        { cwd: temp, windowsHide: true, signal, timeout: 30000 },
+      );
+      const binary = path.join(temp, "tor", "tor.exe");
+      if (digest(await fs.promises.readFile(binary)) !== clientHash)
+        throw Error("integrity");
+      signal.throwIfAborted();
+      await fs.promises.mkdir(path.dirname(exe), { recursive: true });
+      await fs.promises.cp(path.join(temp, "docs"), path.join(folder, "docs"), {
+        recursive: true,
+      });
+      await fs.promises.rename(binary, exe);
+    } finally {
+      await fs.promises
+        .rm(temp, { recursive: true, force: true, maxRetries: 3 })
+        .catch(() => {});
+    }
+  }
+  function stop() {
+    const old = child;
+    child = null;
+    if (old && old.exitCode === null && !old.killed) old.kill();
+  }
+  function start(signal) {
+    return new Promise((resolve, reject) => {
+      let port = 0,
+        pending = "";
+      const proc = (child = spawn(
+        exe,
+        [
+          "-f",
+          "NUL",
+          "--ignore-missing-torrc",
+          "--DataDirectory",
+          path.join(folder, "state"),
+          "--SocksPort",
+          "auto",
+          "--ClientOnly",
+          "1",
+          "--AvoidDiskWrites",
+          "1",
+          "--SafeSocks",
+          "1",
+          "--Log",
+          "notice stdout",
+          "--__OwningControllerProcess",
+          String(process.pid),
+        ],
+        { cwd: folder, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
+      ));
+      const timer = setTimeout(() => reject(Error("timeout")), 100000);
+      const cancel = () => {
+        clearTimeout(timer);
+        reject(Error("cancel"));
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      proc.once("error", () => {
+        clearTimeout(timer);
+        reject(Error("client"));
+      });
+      proc.once("exit", () => {
+        clearTimeout(timer);
+        if (proc !== child || closing) return;
+        child = null;
+        if (state.phase === "on") {
+          report("failed", "Связь с Tor потеряна. Запросы сайтов остановлены.");
+          queue = queue.then(() => configure(1)).catch(() => {});
+        }
+        reject(Error("client"));
+      });
+      proc.stdout.setEncoding("utf8");
+      proc.stdout.on("data", (chunk) => {
+        if (proc !== child || signal.aborted) return;
+        pending += chunk;
+        const lines = pending.split("\n");
+        pending = lines.pop().slice(-2048);
+        for (const line of lines) {
+          const listen = /Socks listener listening on port (\d+)/i.exec(line);
+          if (listen) port = Number(listen[1]);
+          const boot = /Bootstrapped (\d+)%/.exec(line);
+          if (!boot) continue;
+          const percent = Number(boot[1]);
+          if (percent === 100) {
+            clearTimeout(timer);
+            if (port > 0 && port <= 65535) resolve(port);
+            else reject(Error("client"));
+          } else report("starting", "Подключение к Tor", percent);
+        }
+      });
+    });
+  }
+  async function connect(signal) {
+    try {
+      await configure(1);
+      signal.throwIfAborted();
+      await install(signal);
+      signal.throwIfAborted();
+      report("starting", "Подключение к Tor");
+      const port = await start(signal);
+      signal.throwIfAborted();
+      report("checking", "Проверка маршрута Tor");
+      await configure(port);
+      const reply = await test.fetch("https://check.torproject.org/api/ip", {
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+      });
+      if (!reply.ok || (await reply.json()).IsTor !== true || !child)
+        throw Error("check");
+      signal.throwIfAborted();
+      report("on", "Tor подключён. Обновите уже открытые страницы.");
+    } catch (err) {
+      stop();
+      if (signal.aborted || closing) return;
+      await configure(1).catch(() => {});
+      if (signal.aborted) return;
+      const message =
+        {
+          integrity: "Проверка файлов Tor не прошла.",
+          download: "Не удалось загрузить Tor.",
+          client: "Клиент Tor остановлен.",
+          timeout: "Tor не смог подключиться вовремя.",
+          route: "Не удалось настроить прокси.",
+        }[err.message] || "Не удалось подтвердить соединение с Tor.";
+      report("failed", message + " Запросы сайтов остановлены.");
+    }
+  }
+  function enable() {
+    if (closing) return;
+    attempt = new AbortController();
+    const { signal } = attempt;
+    report("starting", "Подключение к Tor");
+    updateRTC();
+    queue = queue.then(() => connect(signal));
+  }
+  function disable() {
+    report("stopping", "Отключение Tor");
+    attempt?.abort();
+    stop();
+    queue = queue
+      .then(async () => {
+        await configure(0);
+        fs.rmSync(marker, { force: true });
+        report("off", "Tor выключен");
+        updateRTC();
+      })
+      .catch(() =>
+        report("failed", "Не удалось вернуть системное подключение."),
+      );
+  }
+  ipcMain.on("tor-initial", (e) => {
+    e.returnValue =
+      e.sender === host && e.senderFrame === host.mainFrame ? state : null;
+  });
+  ipcMain.handle("tor-toggle", (e, action) => {
+    if (e.sender !== host || e.senderFrame !== host.mainFrame) return;
+    if (action === "on" && ["off", "failed"].includes(state.phase)) {
+      fs.writeFileSync(marker, "1");
+      enable();
+    } else if (action === "off" && !["off", "stopping"].includes(state.phase))
+      disable();
+    return state;
+  });
+  app.once("before-quit", () => {
+    closing = true;
+    attempt?.abort();
+    stop();
+  });
+  host.once("destroyed", () => {
+    closing = true;
+    attempt?.abort();
+    stop();
+  });
+  if (state.phase !== "off") enable();
+  return {
+    blocked,
+    applyRTC,
+    whenConnected(fn) {
+      if (blocked()) waiting.add(fn);
+      else fn();
     },
   };
 }

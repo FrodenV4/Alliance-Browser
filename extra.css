@@ -710,3 +710,48 @@ aside .memory-modes button[aria-pressed="true"] {
 aside .mode-notice {
   color: var(--accent);
 }
+#torSwitch {
+  min-width: 67px;
+  gap: 6px;
+  height: 28px;
+  border-radius: 14px;
+  padding: 0 8px;
+  background: var(--hover);
+  font-size: 12px;
+  font-weight: 600;
+}
+#torSwitch b {
+  width: 22px;
+  height: 13px;
+  border-radius: 10px;
+  background: #777689;
+  transition: background 0.2s;
+}
+#torSwitch b:after {
+  content: "";
+  display: block;
+  border-radius: 50%;
+  background: white;
+  width: 9px;
+  height: 9px;
+  margin: 2px;
+  transition: transform 0.2s;
+}
+#torSwitch[aria-checked="true"] b:after {
+  transform: translateX(9px);
+}
+#torSwitch[aria-checked="true"] b {
+  background: #ae8137;
+}
+#torSwitch[data-phase="on"] {
+  color: #8ce4bf;
+}
+#torSwitch[data-phase="on"] b {
+  background: #289565;
+}
+#torSwitch[data-phase="failed"] {
+  color: #ffadac;
+}
+#torSwitch[data-phase="failed"] b {
+  background: #c8515e;
+}

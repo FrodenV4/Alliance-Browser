@@ -27,6 +27,8 @@ if (
   !process.argv.includes("--alliance-guest")
 ) {
   contextBridge.exposeInMainWorld("desktop", {
+    torInitial: ipcRenderer.sendSync("tor-initial"),
+    tor: (action) => ipcRenderer.invoke("tor-toggle", action),
     guard: (data) => ipcRenderer.invoke("guard", data),
     site: (data) => ipcRenderer.invoke("site-panel", data),
     request: (action, data) => ipcRenderer.invoke("feature", action, data),

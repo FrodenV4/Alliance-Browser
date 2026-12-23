@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/tag/v0.3.1"><strong>Alliance 0.3.1</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/tag/v0.3.2"><strong>Alliance 0.3.2</strong></a> &nbsp; · &nbsp;
   <a href="GUIDE.md">Руководство</a> &nbsp; · &nbsp;
   <a href="PERFORMANCE.md">Тесты памяти</a> &nbsp; · &nbsp;
   <a href="https://github.com/FrodenV4/Alliance-Browser/releases">Все версии</a>
@@ -10,11 +10,17 @@
 <h3 align="center">Браузер для Windows с живыми фонами, защитой от трекеров и управлением памятью вкладок</h3>
 
 <p align="center">
-  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.1/Alliance-Setup-0.3.1-x64.exe"><img src="docs/images/setup.svg" width="264" alt="Скачать установщик для Windows x64"></a>
+  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.2/Alliance-Setup-0.3.2-x64.exe"><img src="docs/images/setup.svg" width="264" alt="Скачать установщик для Windows x64"></a>
   &nbsp;
-  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.1/Alliance-Windows-x64.zip"><img src="docs/images/portable.svg" width="233" alt="Скачать портативную версию ZIP"></a>
+  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.2/Alliance-Windows-x64.zip"><img src="docs/images/portable.svg" width="233" alt="Скачать портативную версию ZIP"></a>
 </p>
 <p align="center"><sub>Windows 10 и 11 · x64 · Electron и Chromium · Русский интерфейс</sub></p>
+
+## Новое в 0.3.2 · Прокси Tor
+
+Нажмите **Tor** рядом с адресной строкой и дождитесь зелёного индикатора. При первом включении Alliance скачает и проверит компонент Tor Project (около 24 МБ). Если соединение оборвётся, браузер приостановит запросы сайтов до повторного подключения или выключения Tor.
+
+Переключатель действует только в Alliance. Он не меняет подключение Windows, игр и других приложений. [Как работает Tor и какие есть ограничения](GUIDE.md#прокси-tor)
 
 ## Настройте Alliance под себя
 
@@ -23,7 +29,7 @@
 | [![Северное сияние и палитры темы](docs/images/appearance.jpg)](docs/images/appearance.jpg) | [![Закат и панель защиты с тремя режимами памяти](docs/images/memory.jpg)](docs/images/memory.jpg) |
 | Нажмите **Настроить** на новой вкладке. Выберите один из четырёх пейзажей, палитру и цвет акцента. Перетащите быстрые ссылки в удобном порядке. | Нажмите **щит** рядом с адресом. Посмотрите, сколько запросов заблокировано, выберите режим памяти или оставьте важную вкладку активной. |
 
-## Что изменилось в 0.3.1
+## Память загруженных вкладок
 
 В режиме **«Баланс»** страницы одного сайта могут использовать общий процесс. **«Экономия»** дополнительно снижает расход памяти на разных сайтах, но тяжёлые страницы могут работать медленнее. **«Обычный»** возвращает стандартное поведение Chromium. После выбора режима перезапустите браузер.
 

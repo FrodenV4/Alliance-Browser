@@ -62,6 +62,71 @@ const tabs = [],
   downloads = [],
   panel = $("aside"),
   url = $("#url");
+let route = desktop.torInitial;
+const waitingForTor = () => route.phase !== "on" && route.phase !== "off";
+function displayRoute(data, announce = true) {
+  route = data;
+  const el = $("#torSwitch"),
+    phase = data.phase;
+  el.dataset.phase = phase;
+  el.disabled = phase === "stopping";
+  el.setAttribute("aria-checked", String(phase !== "off"));
+  el.querySelector("span").textContent =
+    phase === "failed" ? "Tor !" : data.progress ? data.progress + "%" : "Tor";
+  el.title =
+    phase === "off"
+      ? "Включить Tor для сайтов Alliance. Первый запуск скачает 24 МБ. Системный IP не меняется."
+      : phase === "on"
+        ? "Tor для сайтов включён · Нажмите, чтобы отключить"
+        : phase === "failed"
+          ? data.message + " · Настройки Tor"
+          : data.message + " · Нажмите для отключения";
+  if (!announce) return;
+  if (phase === "failed" && !menu) torPanel();
+  if (!waitingForTor()) {
+    for (const t of tabs)
+      if (t.waiting && t.url) {
+        t.waiting = false;
+        if (phase === "on") navigate(t.url, t, true);
+        else {
+          t.err =
+            "Tor выключен. Нажмите «Повторить», чтобы открыть сайт через обычное подключение.";
+          if (t === current) render();
+        }
+      }
+    toast(data.message);
+  }
+  if (menu === "torPanel") torPanel();
+}
+function torPanel() {
+  const phase = route.phase;
+  show(
+    "torPanel",
+    "Прокси Tor",
+    '<div class="group"><p>' +
+      esc(
+        phase === "on"
+          ? "Подключение проверено через Tor Project."
+          : phase === "off"
+            ? "Выключен"
+            : route.message,
+      ) +
+      (route.progress ? " · " + route.progress + "%" : "") +
+      "</p></div>" +
+      (phase === "failed"
+        ? button("torRetry", "refresh-cw", "Повторить подключение")
+        : "") +
+      (phase === "stopping"
+        ? ""
+        : button(
+            phase === "off" ? "tor" : "torOff",
+            "globe",
+            phase === "off" ? "Включить Tor" : "Выключить Tor",
+          )) +
+      "<p>При первом включении Alliance скачает Tor (24 МБ). Переключатель сохранит положение после перезапуска.</p><p>Через Tor идут запросы сайтов в Alliance. Другие приложения и загрузка списков защиты используют обычную сеть.</p><p>Сайты по-прежнему могут узнать вас по аккаунту и cookie. Переключение может прервать звонки и загрузки.</p>",
+  );
+}
+displayRoute(route, false);
 let current,
   menu = "",
   timer,
@@ -202,10 +267,14 @@ function render() {
   if ($("#error").hidden !== !t.err) $("#error").hidden = !t.err;
   if (t.err)
     $("#error").innerHTML =
-      "<h2>Не удалось открыть страницу</h2><p>" +
+      (t.waiting
+        ? "<h2>Ожидание Tor</h2><p>"
+        : "<h2>Не удалось открыть страницу</h2><p>") +
       esc(t.err) +
       "</p>" +
-      button("reload", "", "Повторить");
+      (t.waiting
+        ? button("torPanel", "", "Состояние подключения")
+        : button("reload", "", "Повторить"));
   if (document.activeElement !== url && url.value !== t.url) url.value = t.url;
   toolbar.security.disabled = !t.url || !t.ready || !!t.err;
   const symbol = !t.url
@@ -292,6 +361,14 @@ function navigate(href, t = current, restoring = false) {
   if (!restoring) t.title = new URL(href).hostname;
   t.err = "";
   t.loading = true;
+  t.waiting = waitingForTor();
+  if (t.waiting) {
+    t.err = "Страница откроется после подключения или отключения Tor.";
+    t.loading = false;
+    if (t === current) render();
+    else drawTabs(t);
+    return;
+  }
   if (t.ready) {
     t.forward = false;
     t.view.setAudioMuted(false);
@@ -423,6 +500,7 @@ function navigate(href, t = current, restoring = false) {
   else drawTabs(t);
 }
 function home() {
+  current.waiting = false;
   if (current.url) {
     current.previous = { url: current.url, title: current.title };
     if (current.ready) current.view.setAudioMuted(true);
@@ -965,6 +1043,17 @@ async function guardPanel(action, mode) {
   );
 }
 function run(action) {
+  if (action === "torPanel") return torPanel();
+  if (action === "tor" && route.phase === "failed") return torPanel();
+  if (action === "tor" || action === "torRetry" || action === "torOff") {
+    const enable =
+      action === "torRetry" || (action === "tor" && route.phase === "off");
+    if (enable) torPanel();
+    desktop
+      .tor(enable ? "on" : "off")
+      .catch(() => toast("Не удалось изменить подключение Tor"));
+    return;
+  }
   if (action === "guard" || action.startsWith("guard:")) {
     const [, sub, mode] = action.split(":");
     guardPanel(sub || "info", mode).catch(() =>
@@ -1071,6 +1160,12 @@ function run(action) {
         a,
         "Alliance",
         button("new", "plus", "Новая вкладка", "Ctrl+T") +
+          button(
+            "torPanel",
+            "globe",
+            "Прокси Tor",
+            route.phase === "on" ? "Вкл" : route.phase === "off" ? "Выкл" : "…",
+          ) +
           button("profile", "circle-user-round", "Профиль Google") +
           button("vault", "key-round", "Пароли") +
           button("contact", "user-round", "Автозаполнение") +
@@ -1267,6 +1362,10 @@ for (const id of ["bar", "search"])
 url.onfocus = () => url.select();
 url.onblur = () => (url.value = current.url);
 desktop.listen((kind, data, bg) => {
+  if (kind === "tor-state") {
+    displayRoute(data);
+    return;
+  }
   if (kind === "blocked") {
     const t = tabs.find((tab) => {
       try {
