@@ -310,6 +310,13 @@ const toolbar = {
   security: $("#security"),
   reload: act("reload"),
 };
+function storeId(url) {
+  return (
+    /^https:\/\/chromewebstore\.google\.com\/detail\/(?:[^/?#]+\/)?([a-p]{32})(?:[/?#]|$)/.exec(
+      url,
+    )?.[1] || ""
+  );
+}
 function render() {
   drawTabs();
   refreshPasswordOffer();
@@ -343,6 +350,16 @@ function render() {
         ? button("torPanel", "", "Состояние подключения")
         : button("reload", "", "Повторить"));
   if (document.activeElement !== url && url.value !== t.url) url.value = t.url;
+  const storeButton = $("#storeAction");
+  const idStore = storeId(t.url);
+  storeButton.hidden = !idStore;
+  if (idStore && storeButton.dataset.item !== idStore) {
+    storeButton.dataset.item = idStore;
+    if (typeof updateStoreAction === "function") updateStoreAction();
+  }
+  $("#appAction").hidden = !/^https:\/\/(?:t\.me|telegram\.me)\/[^/?#]+/i.test(
+    t.url,
+  );
   toolbar.security.disabled = !t.url || !t.ready || !!t.err;
   const symbol = !t.url
     ? "crown"
@@ -438,7 +455,7 @@ function navigate(href, t = current, restoring = false) {
   }
   if (t.ready) {
     t.forward = false;
-    t.view.setAudioMuted(false);
+    t.view.setAudioMuted(!!t.muted);
     t.view.loadURL(href).catch(() => {});
     render();
     return;
@@ -448,6 +465,7 @@ function navigate(href, t = current, restoring = false) {
   const v = (t.view = document.createElement("webview"));
 
   v.hidden = t !== current;
+  if (t.muted) v.setAttribute("muted", "");
   v.partition = "persist:sites";
   v.setAttribute("allowpopups", "");
   const on = (name, fn) =>
@@ -481,7 +499,7 @@ function navigate(href, t = current, restoring = false) {
 
   on("dom-ready", () => {
     t.ready = true;
-    if (!t.url) v.setAudioMuted(true);
+    v.setAudioMuted(!t.url || !!t.muted);
     if (
       t.url &&
       t === current &&
@@ -489,6 +507,12 @@ function navigate(href, t = current, restoring = false) {
       document.activeElement === document.body
     )
       v.focus();
+  });
+  on("media-started-playing", () => {
+    t.playing = true;
+  });
+  on("media-paused", () => {
+    t.playing = false;
   });
   on("did-start-loading", () => {
     if (t === current) closeOffers();
@@ -546,7 +570,7 @@ function navigate(href, t = current, restoring = false) {
     }
   });
   on("did-fail-load", (e) => {
-    if (/^steam:/i.test(e.validatedURL)) return;
+    if (/^(steam|tg|discord|spotify):/i.test(e.validatedURL)) return;
     if (e.isMainFrame && e.errorCode !== -3 && t.url) {
       if (t === current && menu === "site") hide();
       t.err =
@@ -590,7 +614,10 @@ function bookmark() {
   render();
   toast(j < 0 ? "Закладка добавлена" : "Закладка удалена");
 }
+let menuTab;
 function hide() {
+  menuTab = null;
+  panel.classList.remove("tabMenu");
   siteRevision++;
   panel.classList.remove("site-panel");
   toolbar.security.setAttribute("aria-expanded", "false");
@@ -602,6 +629,7 @@ function hide() {
   refreshPasswordOffer();
 }
 function show(name, title, html) {
+  panel.classList.toggle("tabMenu", name === "tabMenu");
   panel.classList.toggle("site-panel", name === "site");
   toolbar.security.setAttribute("aria-expanded", String(name === "site"));
   menu = name;
@@ -1152,6 +1180,30 @@ function run(action) {
     t = current,
     v = t.view;
   switch (a) {
+    case "muteTab":
+    case "tabSound":
+    case "tabCopy":
+    case "tabClose": {
+      const target = a === "muteTab" ? tabs[j] : menuTab;
+      hide();
+      if (!tabs.includes(target)) return;
+      const index = tabs.indexOf(target);
+      if (a === "tabClose") return closeTab(index);
+      if (a === "tabCopy") {
+        const clone = {
+          url: target.url,
+          title: target.title,
+          muted: !!target.muted,
+          lastUsed: Date.now(),
+        };
+        tabs.splice(index + 1, 0, clone);
+        return select(clone);
+      }
+      target.muted = !target.muted;
+      if (target.ready) target.view.setAudioMuted(!target.url || target.muted);
+      drawTabs(target);
+      return;
+    }
     case "tab":
       select(tabs[j]);
       break;
@@ -1169,7 +1221,7 @@ function run(action) {
     case "next":
       if (!t.url && t.previous) {
         Object.assign(t, t.previous);
-        v.setAudioMuted(false);
+        v.setAudioMuted(!!t.muted);
         select(t);
       } else if (t.ready && v.canGoForward()) v.goForward();
       break;
@@ -1423,6 +1475,30 @@ $("#links").oncontextmenu = (e) => {
   const b = e.target.closest("button");
   if (b?.dataset.a.startsWith("link:")) edit(+b.dataset.a.split(":")[1]);
 };
+$("#tabs").oncontextmenu = (e) => {
+  const node = e.target.closest(".tab");
+  if (!node) return;
+  e.preventDefault();
+  hide();
+  menuTab = tabs.find((t) => t.node === node);
+  if (!menuTab) return;
+  show(
+    "tabMenu",
+    "Вкладка",
+    button(
+      "tabSound",
+      menuTab.muted ? "volume-2" : "volume-x",
+      menuTab.muted ? "Включить звук" : "Отключить звук",
+    ) +
+      button("tabCopy", "copy", "Дублировать вкладку") +
+      button("tabClose", "x", "Закрыть вкладку"),
+  );
+  panel.style.setProperty(
+    "--tab-left",
+    Math.max(6, Math.min(innerWidth - 270, e.clientX - 14)) + "px",
+  );
+  panel.focus();
+};
 $("#tabs").onauxclick = (e) => {
   const b = e.target.closest(".tab");
   if (e.button === 1 && b) closeTab(+b.dataset.a.split(":")[1]);
@@ -1650,6 +1726,7 @@ function writeSession() {
       active: tabs.indexOf(current),
       pages: tabs.map((t) => ({
         url: sessionURL(t.url),
+        muted: !!t.muted,
         title: t.title.slice(0, 250),
       })),
     });
@@ -1677,6 +1754,7 @@ function launchTabs() {
         const href = sessionURL(page?.url);
         tabs.push({
           url: href,
+          muted: page?.muted === true,
           title: href
             ? typeof page.title === "string" && page.title
               ? page.title.slice(0, 250)

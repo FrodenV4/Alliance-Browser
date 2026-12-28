@@ -30,12 +30,46 @@ function profile() {
       "<p>Адрес служит подсказкой. Google управляет входом и сеансами. Сброс адреса не завершает сеанс.</p>",
   );
 }
+function updateStoreAction() {
+  const b = $("#storeAction");
+  const id = storeId(current?.url);
+  if (!b.disabled)
+    b.textContent =
+      id && settingsInfo.extensions?.some((x) => x.id === id)
+        ? "Управление"
+        : "Установить в Alliance";
+}
 function extensions() {
+  updateStoreAction();
+  const site = current.url ? new URL(current.url) : null;
+  const dark = site && settingsInfo.darkSites?.includes(site.origin);
+  const installed = settingsInfo.extensions.some(
+    (x) => x.id === storeId(current.url),
+  );
   show(
     "extensions",
     "Расширения",
-    button("extension", "plus", "Загрузить распакованное") +
-      "<p>Выберите папку с manifest.json. Поддерживается часть API Chrome. После изменений обновите сайт.</p>" +
+    (site
+      ? '<div class="group nightOption"><p>' +
+        esc(site.hostname) +
+        "</p>" +
+        button(
+          "darkSite",
+          dark ? "sun" : "moon",
+          "Тёмная тема сайта",
+          dark ? "Вкл" : "Выкл",
+        ) +
+        "</div>"
+      : "") +
+      '<button class="primary" data-a="webStore">' +
+      icon("store") +
+      "Магазин Chrome</button>" +
+      (storeId(current.url) && !installed
+        ? button("installStore", "download", "Установить в Alliance")
+        : "") +
+      button("repeek", "Faceit", "Repeek для FACEIT") +
+      button("extension", "plus", "Загрузить распакованное") +
+      "<p>В магазине откройте расширение и нажмите «Установить в Alliance» у адреса. Поддерживается часть API Chrome. После изменений обновите сайт.</p>" +
       settingsInfo.extensions
         .map(
           (x, j) =>
@@ -43,7 +77,11 @@ function extensions() {
             esc(x.name) +
             " · " +
             esc(x.version || "") +
-            '</p><div class="row">' +
+            "</p>" +
+            (x.enabled && !x.error && x.popup
+              ? button("popupExt:" + j, "sliders-horizontal", "Открыть панель")
+              : "") +
+            '<div class="row">' +
             button(
               "switchExt:" + j,
               x.enabled ? "check" : "square",
@@ -258,6 +296,41 @@ async function syncNow() {
   }
 }
 async function feature(a, j) {
+  if (a === "webStore")
+    return create(
+      "https://chromewebstore.google.com/category/extensions?hl=ru",
+    );
+  if (a === "repeek")
+    return create(
+      "https://chromewebstore.google.com/detail/repeek-formerly-faceit-en/mokknliiomknodkdmpcellamkopbdmao",
+    );
+  if (a === "popupExt") return request(a, j);
+  if (a === "darkSite") {
+    if (!current.url) return;
+    settingsInfo = await request(a, new URL(current.url).origin);
+    if (menu === "extensions") extensions();
+    return;
+  }
+  if (a === "installStore") {
+    const id = storeId(current.url);
+    if (!id) return;
+    if (settingsInfo.extensions.some((x) => x.id === id)) return extensions();
+    const b = $("#storeAction");
+    if (b.disabled) return;
+    b.disabled = true;
+    b.textContent = "Проверка…";
+    try {
+      settingsInfo = await request(a, id);
+      if (settingsInfo.extensions.some((x) => x.id === id)) {
+        if (storeId(current.url) === id) extensions();
+        toast("Установлено. Обновите вкладку сайта");
+      }
+    } finally {
+      b.disabled = false;
+      updateStoreAction();
+    }
+    return;
+  }
   if (a === "later") {
     postponed = settingsInfo.phase + ":" + settingsInfo.available;
     updateNotice();
@@ -412,7 +485,7 @@ async function feature(a, j) {
 function featureAction(command) {
   const [a, j] = command.split(":");
   if (
-    !"offerSetting contact saveContact clearContact scene profile signin prefer forget service vault generate revealPassword savePass openPass fillPass deletePass sync cloud folder stopSync extensions switchExt removeExt extension updatesPanel updates stopUpdates check githubLogin githubUpdates later installUpdate restartUpdate"
+    !"offerSetting contact saveContact clearContact scene profile signin prefer forget service vault generate revealPassword savePass openPass fillPass deletePass sync cloud folder stopSync extensions webStore repeek installStore darkSite popupExt switchExt removeExt extension updatesPanel updates stopUpdates check githubLogin githubUpdates later installUpdate restartUpdate"
       .split(" ")
       .includes(a)
   )
@@ -422,6 +495,7 @@ function featureAction(command) {
 }
 request("info").then((info) => {
   settingsInfo = info;
+  updateStoreAction();
   updateNotice();
   syncNow();
 });

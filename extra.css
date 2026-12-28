@@ -116,6 +116,49 @@ footer,
     background 0.18s;
   touch-action: none;
 }
+aside.tabMenu {
+  top: 37px;
+  left: var(--tab-left);
+  right: auto;
+  width: 258px;
+  padding: 9px;
+  border-radius: 14px;
+}
+aside.tabMenu h2 {
+  font-size: 14px;
+  margin-left: 10px;
+  color: var(--accent);
+}
+aside.tabMenu [data-a="tabClose"] {
+  border-top: 1px solid var(--line);
+  margin-top: 5px;
+}
+.tab .tabSound {
+  color: var(--accent);
+  margin: 0 -6px;
+}
+#bar #storeAction,
+#bar #appAction {
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 0 12px;
+  color: var(--accent);
+  background: var(--hover);
+  border-radius: 14px;
+  height: 26px;
+  width: auto;
+}
+#bar #storeAction:hover,
+#bar #appAction:hover {
+  background: var(--accent);
+  color: #181822;
+}
+aside .nightOption p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .tab.lift {
   z-index: 4;
   background: color-mix(in srgb, var(--accent) 26%, #1b1b29);

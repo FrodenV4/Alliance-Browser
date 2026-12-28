@@ -127,6 +127,49 @@ const server = "192.0.2.14:27015";
     assert.equal((await result()).dialogs, count);
     assert.equal((await result()).links.length, 3);
     console.log("Cancel, rejection and origin checks OK");
+    if (process.env.TEST_CLIPBOARD === "yes") {
+      await go("https://clipboard.example.test/test");
+      await page.evaluate(() => current.view.focus());
+      const run = (js) =>
+        page.evaluate((js) => current.view.executeJavaScript(js), js);
+      const blocked = () =>
+        run(
+          'navigator.clipboard.writeText("unexpected").then(()=>false,()=>true)',
+        );
+      assert(await blocked());
+      await run(
+        'copy.onclick = async () => {await navigator.clipboard.writeText("Alliance — пример 123"); document.title="done"}; void 0',
+      );
+      await click(0);
+      assert.equal(await run("document.title"), "done");
+      assert.equal(
+        require("node:child_process")
+          .execFileSync(
+            "powershell.exe",
+            [
+              "-NoProfile",
+              "-Command",
+              "(Get-Clipboard -Raw) -ceq 'Alliance — пример 123'",
+            ],
+            { windowsHide: true, encoding: "utf8" },
+          )
+          .trim(),
+        "True",
+      );
+      assert(
+        await run("navigator.clipboard.readText().then(()=>false,()=>true)"),
+      );
+      await go("https://second.example.test/test");
+      await page.evaluate(() => current.view.focus());
+      assert(await blocked());
+      await click(0);
+      assert.equal(await run("document.title"), "copied");
+      await page.waitForTimeout(5100);
+      assert(await blocked());
+      console.log(
+        "Independent HTTPS origins, Unicode, navigation, expiry and read denial OK",
+      );
+    }
   } finally {
     await app?.close();
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });

@@ -6,8 +6,9 @@ if (process.argv.includes("--alliance-guest")) {
   });
 }
 if (
+  process.argv.includes("--alliance-guest") &&
   process.isMainFrame &&
-  ["https://www.faceit.com", "https://faceit.com"].includes(location.origin)
+  location.protocol === "https:"
 ) {
   for (const type of ["pointerdown", "click", "keydown"])
     addEventListener(
@@ -15,9 +16,13 @@ if (
       (e) => {
         if (
           e.isTrusted &&
-          (type !== "keydown" || e.key === "Enter" || e.key === " ")
+          (type === "keydown"
+            ? e.key === "Enter" ||
+              e.key === " " ||
+              (e.ctrlKey && e.code === "KeyC")
+            : e.button === 0)
         )
-          ipcRenderer.send("faceit-action");
+          ipcRenderer.send("page-action");
       },
       true,
     );

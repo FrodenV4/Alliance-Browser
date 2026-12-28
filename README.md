@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/tag/v0.3.3"><strong>Alliance 0.3.3</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/tag/v0.3.5"><strong>Alliance 0.3.5</strong></a> &nbsp; · &nbsp;
   <a href="GUIDE.md">Руководство</a> &nbsp; · &nbsp;
   <a href="PERFORMANCE.md">Тесты памяти</a> &nbsp; · &nbsp;
   <a href="https://github.com/FrodenV4/Alliance-Browser/releases">Все версии</a>
@@ -10,13 +10,21 @@
 <h3 align="center">Браузер для Windows с живыми фонами, защитой от трекеров и управлением памятью вкладок</h3>
 
 <p align="center">
-  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.3/Alliance-Setup-0.3.3-x64.exe"><img src="docs/images/setup.svg" width="264" alt="Скачать установщик для Windows x64"></a>
+  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.5/Alliance-Setup-0.3.5-x64.exe"><img src="docs/images/setup.svg" width="264" alt="Скачать установщик для Windows x64"></a>
   &nbsp;
-  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.3/Alliance-Windows-x64.zip"><img src="docs/images/portable.svg" width="233" alt="Скачать портативную версию ZIP"></a>
+  <a href="https://github.com/FrodenV4/Alliance-Browser/releases/download/v0.3.5/Alliance-Windows-x64.zip"><img src="docs/images/portable.svg" width="233" alt="Скачать портативную версию ZIP"></a>
 </p>
 <p align="center"><sub>Windows 10 и 11 · x64 · Electron и Chromium · Русский интерфейс</sub></p>
 
-## Новое в 0.3.3 · Выбор страны в Tor
+## Новое в 0.3.5 · Вкладки, расширения и приложения
+
+- **Вкладки.** Нажмите правой кнопкой по вкладке, чтобы дублировать её или отключить звук. При восстановлении сеанса вкладка останется без звука.
+- **Расширения.** Нажмите на пазл → «Магазин Chrome». Откройте страницу расширения и выберите «Установить в Alliance» в адресной строке. Для Repeek на FACEIT есть отдельная ссылка. [Поддержка API Chrome частичная](GUIDE.md#профиль-расширения-и-обновления).
+- **Тёмная тема.** В панели расширений включите «Тёмная тема сайта». Alliance запомнит выбор для каждого сайта отдельно.
+- **Приложения.** Подтвердите открытие ссылки Telegram, Discord или Spotify в установленном приложении. На страницах t.me доступна кнопка «Открыть Telegram».
+- **Копирование.** Кнопки копирования работают после действия пользователя на основной странице активной вкладки HTTPS, в том числе за пределами FACEIT.
+
+## Выбор страны в Tor
 
 Нажмите стрелку рядом с **Tor** и выберите страну выхода или оставьте автоматический режим. Alliance запомнит выбор. В панели можно проверить и скопировать выходной IP, увидеть страну и время проверки через Tor Check. Другие сайты могут видеть другой IP.
 

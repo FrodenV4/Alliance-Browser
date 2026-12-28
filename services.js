@@ -41,6 +41,12 @@ module.exports = async function (win, sites, send, tor) {
         name: ext.name,
         id: ext.id,
         version: ext.version,
+        popup: !!(
+          ext.manifest.action?.default_popup ||
+          ext.manifest.browser_action?.default_popup ||
+          ext.manifest.options_ui?.page ||
+          ext.manifest.options_page
+        ),
         error: false,
       });
     } catch {
@@ -166,16 +172,20 @@ module.exports = async function (win, sites, send, tor) {
     send("update-info", info());
   }
   function get(url, mode) {
+    const store = mode === "store" || mode === "storeCDN";
     return new Promise((resolve, reject) => {
       const request = require("electron").net.request({
-        session: sites,
+        session: store ? iconSession : sites,
         url,
-        credentials: mode === "cdn" ? "omit" : "include",
+        credentials: store || mode === "cdn" ? "omit" : "include",
         redirect: "manual",
         headers: { "Cache-Control": "no-cache" },
       });
       let ended = false;
-      const timer = setTimeout(() => finish(null, "timeout"), 20000);
+      const timer = setTimeout(
+        () => finish(null, "timeout"),
+        store ? 60000 : 20000,
+      );
       function finish(value, error) {
         if (ended) return;
         ended = true;
@@ -199,6 +209,15 @@ module.exports = async function (win, sites, send, tor) {
           target.port
         )
           return finish(null, "redirect");
+        if (
+          mode === "store" &&
+          [
+            "clients2.googleusercontent.com",
+            "clients2.google.com",
+            "dl.google.com",
+          ].includes(target.hostname)
+        )
+          return finish(get(target.href, "storeCDN"));
         if (
           target.hostname === "github.com" &&
           /^\/(login|sessions|orgs\/)/.test(target.pathname)
@@ -231,11 +250,18 @@ module.exports = async function (win, sites, send, tor) {
         const chunks = [];
         res.on("data", (chunk) => {
           size += chunk.length;
-          if (size > 8000000) return finish(null, "size");
+          if (size > (store ? 32 * 1024 * 1024 : 8000000))
+            return finish(null, "size");
           chunks.push(chunk);
         });
         res.on("error", () => finish(null, "network"));
-        res.on("end", () => finish(Buffer.concat(chunks).toString("utf8")));
+        res.on("end", () =>
+          finish(
+            store
+              ? Buffer.concat(chunks)
+              : Buffer.concat(chunks).toString("utf8"),
+          ),
+        );
       });
       request.end();
     });
@@ -360,7 +386,7 @@ module.exports = async function (win, sites, send, tor) {
         check();
     });
   });
-  // Anonymous requests keep icon downloads separate from page sessions.
+  // Anonymous icon and store downloads use the same proxy as sites without their cookies.
   const iconSession =
     require("electron").session.fromPartition("alliance-icons");
   async function fetchIcon(src) {
@@ -397,12 +423,197 @@ module.exports = async function (win, sites, send, tor) {
       return "";
     return "data:" + mime + ";base64," + bytes.toString("base64");
   }
+  const managed = path.join(root, "StoreExtensions");
+  const installing = new Set();
+  async function installStore(id) {
+    if (typeof id !== "string" || !/^[a-p]{32}$/.test(id))
+      throw Error("Откройте страницу расширения в магазине");
+    if (prefs.extensions.some((x) => x.id === id))
+      throw Error("Расширение уже установлено");
+    if (installing.has(id)) throw Error("Установка уже выполняется");
+    installing.add(id);
+    let dir,
+      keep = false;
+    try {
+      const params = new URLSearchParams({
+        response: "redirect",
+        prodversion: process.versions.chrome,
+        prod: "chromecrx",
+        os: "win",
+        arch: "x64",
+        acceptformat: "crx3",
+        x: "id=" + id + "&installsource=ondemand&uc",
+      });
+      const bytes = await get(
+        "https://clients2.google.com/service/update2/crx?" + params,
+        "store",
+      ).catch((e) => {
+        throw Error(
+          e.message === "size"
+            ? "Пакет больше 32 МБ"
+            : "Магазин не предоставил совместимый пакет",
+        );
+      });
+      const { author, zip } = verifyStorePackage(bytes, id);
+      await fs.promises.mkdir(managed, { recursive: true });
+      dir = await fs.promises.mkdtemp(path.join(managed, id + "-"));
+      await unpackStorePackage(dir, zip);
+      const file = path.join(dir, "manifest.json");
+      const m = JSON.parse(await fs.promises.readFile(file, "utf8"));
+      if (
+        ![2, 3].includes(m.manifest_version) ||
+        m.theme ||
+        m.app ||
+        typeof m.name !== "string"
+      )
+        throw Error("Этот тип расширения не поддерживается");
+      m.key = author;
+      let name = m.name;
+      if (/^__MSG_.+__$/.test(name) && /^[a-zA-Z_-]+$/.test(m.default_locale)) {
+        try {
+          const dict = JSON.parse(
+            await fs.promises.readFile(
+              path.join(dir, "_locales", m.default_locale, "messages.json"),
+              "utf8",
+            ),
+          );
+          const key = Object.keys(dict).find(
+            (k) => k.toLowerCase() === name.slice(6, -2).toLowerCase(),
+          );
+          if (key) name = dict[key].message;
+        } catch {}
+      }
+      const permissions = [
+        ...new Set([
+          ...(m.permissions || []),
+          ...(m.host_permissions || []),
+          ...(m.content_scripts || []).flatMap((x) => x.matches || []),
+        ]),
+      ];
+      const clean = (s) =>
+        String(s).replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, " ");
+      if (
+        !(await confirm(
+          "Установить «" + clean(name).slice(0, 90) + "»?",
+          "Расширения могут читать и менять страницы. Устанавливайте только те, которым доверяете. Совместимость с Chrome частичная.\n\nChrome Web Store · " +
+            id +
+            "\nВерсия " +
+            clean(m.version).slice(0, 30) +
+            "\nЗапрошенные разрешения и сайты:\n" +
+            (clean(permissions.join(", ")).slice(0, 950) || "Не указаны"),
+        ))
+      )
+        return info();
+      await fs.promises.writeFile(file, JSON.stringify(m));
+      const rec = { name, path: dir, enabled: true, store: true };
+      await load(rec);
+      if (rec.error || rec.id !== id) {
+        if (!rec.error) exts.removeExtension(rec.id);
+        throw Error("Не удалось загрузить расширение в Alliance");
+      }
+      prefs.extensions.push(rec);
+      keep = true;
+      save();
+      return info();
+    } finally {
+      installing.delete(id);
+      if (dir && !keep)
+        await fs.promises
+          .rm(dir, { recursive: true, force: true })
+          .catch(() => {});
+    }
+  }
+  const nightKeys = new WeakMap();
+  async function night(wc) {
+    if (wc.isDestroyed() || wc.session !== sites) return;
+    const prior = nightKeys.get(wc);
+    const url = wc.getURL();
+    const enabled =
+      /^https?:\/\//.test(url) &&
+      prefs.darkSites?.includes(new URL(url).origin);
+    if (!enabled && !prior) return;
+    const job = (async () => {
+      const key = await prior;
+      if (key && !wc.isDestroyed())
+        await wc.removeInsertedCSS(key).catch(() => {});
+      if (enabled && !wc.isDestroyed() && wc.getURL() === url)
+        return wc
+          .insertCSS(
+            "html{background:white!important;filter:invert(.9) hue-rotate(180deg)!important;color-scheme:light!important}img,video,canvas,iframe,svg image,[style*='background-image']{filter:invert(1) hue-rotate(180deg)!important}",
+            { cssOrigin: "user" },
+          )
+          .catch(() => {});
+    })();
+    nightKeys.set(wc, job);
+    await job;
+  }
+  win.webContents.on("did-attach-webview", (_, wc) => {
+    wc.on("did-navigate", () => nightKeys.delete(wc));
+    wc.on("dom-ready", () => night(wc));
+  });
   async function handle(a, p) {
     switch (a) {
       case "favicon":
         return fetchIcon(p).catch(() => "");
       case "info":
         return info();
+      case "darkSite": {
+        if (!/^https?:\/\//.test(p) || new URL(p).origin !== p)
+          throw Error("Откройте сайт");
+        const list = new Set(prefs.darkSites || []);
+        if (list.has(p)) list.delete(p);
+        else list.add(p);
+        prefs.darkSites = [...list];
+        await Promise.all(
+          webContents
+            .getAllWebContents()
+            .filter(
+              (w) =>
+                w.hostWebContents === win.webContents &&
+                w.getURL().startsWith(p + "/"),
+            )
+            .map(night),
+        );
+        break;
+      }
+      case "installStore":
+        return installStore(p);
+      case "popupExt": {
+        const rec = prefs.extensions[p];
+        const m = rec.enabled && exts.getExtension(rec.id)?.manifest;
+        if (!m) throw Error("Включите расширение");
+        const page =
+          m.action?.default_popup ||
+          m.browser_action?.default_popup ||
+          m.options_ui?.page ||
+          m.options_page;
+        const base = "chrome-extension://" + rec.id + "/";
+        const url = new URL(page, base);
+        if (!page || !url.href.startsWith(base))
+          throw Error("Нет панели расширения");
+        const popup = new (require("electron").BrowserWindow)({
+          parent: win,
+          width: 460,
+          height: 640,
+          autoHideMenuBar: true,
+          title: rec.name,
+          webPreferences: {
+            session: sites,
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+          },
+        });
+        popup.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+        popup.webContents.on("will-navigate", (e, u) => {
+          if (!u.startsWith(base)) e.preventDefault();
+        });
+        await popup.loadURL(url.href).catch(() => {
+          popup.close();
+          throw Error("Панель расширения недоступна");
+        });
+        return info();
+      }
       case "extension": {
         const dir = await choose("Выберите папку с manifest.json");
         if (!dir || prefs.extensions.some((x) => x.path === dir)) return info();
@@ -427,8 +638,17 @@ module.exports = async function (win, sites, send, tor) {
       case "removeExt": {
         const rec = prefs.extensions[p];
         if (rec.enabled && !rec.error) exts.removeExtension(rec.id);
-        if (a === "removeExt") prefs.extensions.splice(p, 1);
-        else {
+        if (a === "removeExt") {
+          prefs.extensions.splice(p, 1);
+          if (
+            rec.store &&
+            path.dirname(rec.path) === managed &&
+            path.basename(rec.path).startsWith(rec.id + "-")
+          )
+            await fs.promises
+              .rm(rec.path, { recursive: true, force: true })
+              .catch(() => {});
+        } else {
           rec.enabled = !rec.enabled;
           if (rec.enabled) await load(rec);
         }
@@ -734,3 +954,129 @@ module.exports = async function (win, sites, send, tor) {
     }
   });
 };
+
+// Chrome Web Store CRX3. Both the publisher and extension must sign the same archive.
+function verifyStorePackage(bytes, id) {
+  const fail = () => {
+    throw Error("Не удалось проверить подпись расширения");
+  };
+  if (
+    bytes.length < 12 ||
+    bytes.toString("ascii", 0, 4) !== "Cr24" ||
+    bytes.readUInt32LE(4) !== 3
+  )
+    fail();
+  const end = 12 + bytes.readUInt32LE(8);
+  if (end > 1024 * 1024 || end >= bytes.length) fail();
+  function fields(buf) {
+    const out = new Map();
+    let i = 0;
+    function read() {
+      let n = 0;
+      for (let shift = 0; shift <= 28 && i < buf.length; shift += 7) {
+        const v = buf[i++];
+        n += (v & 127) * 2 ** shift;
+        if (v < 128) return n;
+      }
+      fail();
+    }
+    while (i < buf.length) {
+      const tag = read();
+      if (tag % 8 !== 2) fail();
+      const key = tag >>> 3,
+        len = read();
+      if (i + len > buf.length) fail();
+      if (!out.has(key)) out.set(key, []);
+      out.get(key).push(buf.subarray(i, i + len));
+      i += len;
+    }
+    return out;
+  }
+  const one = (map, k) => (map.get(k)?.length === 1 ? map.get(k)[0] : fail());
+  const hdr = fields(bytes.subarray(12, end)),
+    data = one(hdr, 10000);
+  const declared = one(fields(data), 1);
+  const hexId = Buffer.from(
+    [...id].reduce((s, c) => s + (c.charCodeAt(0) - 97).toString(16), ""),
+    "hex",
+  );
+  if (!declared.equals(hexId)) fail();
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(data.length);
+  const zip = bytes.subarray(end);
+  let store = false,
+    author;
+  const proofs = [...(hdr.get(2) || []), ...(hdr.get(3) || [])];
+  if (proofs.length > 10) fail();
+  for (const proof of proofs) {
+    const pair = fields(proof),
+      key = one(pair, 1);
+    const digest = crypto.createHash("sha256").update(key).digest();
+    // Chromium components/crx_file/crx_verifier.cc, kPublisherKeyHash
+    const publisher =
+      digest.toString("hex") ===
+      "61f7f2a6bfcf74cd0bc1fe2497cc9b04254c658f79f2145392867ea8366367cf";
+    const developer = digest.subarray(0, 16).equals(declared);
+    if (!publisher && !developer) continue;
+    const verifier = crypto.createVerify("SHA256");
+    for (const part of [Buffer.from("CRX3 SignedData\0"), length, data, zip])
+      verifier.update(part);
+    if (!verifier.verify({ key, format: "der", type: "spki" }, one(pair, 2)))
+      fail();
+    if (publisher) store = true;
+    if (developer) author = key.toString("base64");
+  }
+  if (!store || !author) fail();
+  return { zip, author };
+}
+async function unpackStorePackage(folder, zip) {
+  const file = folder + ".zip";
+  const code = String.raw`
+$ErrorActionPreference="Stop"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$base=$env:ALLIANCE_PACKAGE
+$z=[IO.Compression.ZipFile]::OpenRead($base+".zip")
+try{
+ if($z.Entries.Count -gt 8000){throw "count"}
+ $size=0L
+ foreach($item in $z.Entries){
+   $name=$item.FullName
+   if($name -match '[\\:*?"<>|\x00-\x1f]' -or $name -match '(^|/)(\.{1,2}|CON|AUX|PRN|NUL|COM\d|LPT\d)(\.|/|$)' -or $name -match '[. ](/|$)'){throw "path"}
+   if($name.StartsWith("_metadata/") -or $name.EndsWith("/")){continue}
+   $dest=[IO.Path]::GetFullPath([IO.Path]::Combine($base,$name))
+   if(!$dest.StartsWith($base+"\",[StringComparison]::OrdinalIgnoreCase)){throw "root"}
+   $size+=$item.Length
+   if($size -gt 134217728){throw "size"}
+   $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+   [IO.Compression.ZipFileExtensions]::ExtractToFile($item,$dest,$false)
+ }
+}finally{$z.Dispose()}
+`;
+  await fs.promises.writeFile(file, zip, { flag: "wx" });
+  try {
+    await require("node:util").promisify(
+      require("node:child_process").execFile,
+    )(
+      path.join(
+        process.env.SystemRoot,
+        "System32",
+        "WindowsPowerShell",
+        "v1.0",
+        "powershell.exe",
+      ),
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        Buffer.from(code, "utf16le").toString("base64"),
+      ],
+      {
+        windowsHide: true,
+        timeout: 60000,
+        env: { ...process.env, ALLIANCE_PACKAGE: folder },
+      },
+    );
+  } finally {
+    await fs.promises.unlink(file);
+  }
+}

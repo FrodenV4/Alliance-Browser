@@ -55,6 +55,66 @@ function csServer(raw) {
     return null;
   return host + ":" + Number(match[2]);
 }
+// Rebuild allowed app links from validated fields. Never pass a page's raw URL to Windows.
+function applicationLink(raw) {
+  if (typeof raw !== "string" || raw.length > 2048) return;
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return;
+  }
+  if (u.password || u.username || u.port) return;
+  const web =
+    u.protocol === "https:" && ["t.me", "telegram.me"].includes(u.hostname);
+  const tg = u.protocol === "tg:" && ["", "/"].includes(u.pathname);
+  if (web || tg) {
+    let invite, domain, post;
+    const parts = u.pathname.replace(/\/$/, "").slice(1).split("/");
+    if (web) {
+      if (parts[0] === "joinchat" && parts.length === 2) invite = parts[1];
+      else if (parts[0].startsWith("+") && parts.length === 1)
+        invite = parts[0].slice(1);
+      else if (parts.length <= 2) [domain, post] = parts;
+    } else if (u.hostname === "join") invite = u.searchParams.get("invite");
+    else if (u.hostname === "resolve") {
+      domain = u.searchParams.get("domain");
+      post = u.searchParams.get("post");
+    }
+    if (invite && /^[\w-]{6,128}$/.test(invite) && !/^\d+$/.test(invite))
+      return ["Telegram", "tg://join?invite=" + invite];
+    if (
+      domain &&
+      /^[a-z][\w]{2,31}$/i.test(domain) &&
+      !/^(share|addstickers|joinchat|proxy|socks|login|confirmphone|invoice|settings|addemoji|boost|giftcode)$/i.test(
+        domain,
+      ) &&
+      (!post || /^\d{1,14}$/.test(post))
+    ) {
+      const query = new URLSearchParams({ domain });
+      if (post) query.set("post", post);
+      for (const key of [
+        "start",
+        "startgroup",
+        "startapp",
+        "thread",
+        "comment",
+      ]) {
+        const v = u.searchParams.get(key);
+        if (v && /^[\w-]{1,128}$/.test(v)) query.set(key, v);
+      }
+      return ["Telegram", "tg://resolve?" + query];
+    }
+  }
+  if (/^discord:\/\/(?:-\/)?invite\/[\w-]{2,64}$/i.test(raw))
+    return ["Discord", "discord://-/invite/" + raw.split("/").pop()];
+  if (
+    /^spotify:(track|album|playlist|artist|episode|show):[a-zA-Z0-9]{22}$/.test(
+      raw,
+    )
+  )
+    return ["Spotify", raw];
+}
 const downloads = new Map();
 app.setAppUserModelId("Alliance.Browser");
 app.whenReady().then(async () => {
@@ -98,24 +158,25 @@ app.whenReady().then(async () => {
   });
   const sites = session.fromPartition("persist:sites");
   let activeId = 0;
-  const gestures = new WeakMap();
-  ipcMain.on("faceit-action", (e) => {
+  let gestures = new WeakMap();
+  ipcMain.on("page-action", (e) => {
     const wc = e.sender;
     if (
       wc.hostWebContents === host &&
       wc.session === sites &&
       e.senderFrame === wc.mainFrame &&
-      faceit(wc.getURL())
+      wc.getURL().startsWith("https://") &&
+      wc.isFocused() &&
+      activeId === wc.id
     )
       gestures.set(wc, performance.now());
   });
-  function activeFaceit(wc) {
+  function recentAction(wc) {
     return (
       !!wc &&
       !wc.isDestroyed() &&
       wc.isFocused() &&
       activeId === wc.id &&
-      faceit(wc.getURL()) &&
       performance.now() - gestures.get(wc) < 5000
     );
   }
@@ -123,13 +184,56 @@ app.whenReady().then(async () => {
     return (
       permission === "clipboard-sanitized-write" &&
       details.isMainFrame &&
-      activeFaceit(wc) &&
-      faceit(origin) &&
-      new URL(origin).origin === new URL(wc.getURL()).origin
+      recentAction(wc) &&
+      origin?.startsWith("https://") &&
+      originOf(origin) === originOf(wc.getURL())
     );
   }
+  const opening = new WeakSet();
+  async function openApp(wc, appLink, webFallback = false) {
+    if (!appLink || opening.has(wc)) return;
+    opening.add(wc);
+    gestures.delete(wc);
+    const [name, target] = appLink;
+    try {
+      const source = new URL(wc.getURL()).hostname;
+      const { response } = await dialog.showMessageBox(win, {
+        title: "Alliance",
+        message: "Открыть " + name + "?",
+        detail:
+          source +
+          " предлагает перейти в приложение. Оно использует своё подключение к сети.",
+        buttons: [
+          "Открыть " + name,
+          webFallback ? "Открыть в браузере" : "Отмена",
+        ],
+        cancelId: 1,
+        defaultId: 1,
+      });
+      if (wc.isDestroyed() || wc.id !== activeId) return;
+      if (response === 0) {
+        try {
+          await shell.openExternal(target);
+          return;
+        } catch {
+          send(
+            "notice",
+            "Не удалось открыть " +
+              name +
+              ". Проверьте, установлено ли приложение.",
+          );
+        }
+      }
+      if (webFallback) send("open", webFallback, false);
+    } finally {
+      opening.delete(wc);
+    }
+  }
   async function connect(wc, link) {
-    if (!activeFaceit(wc) || !/^steam:/i.test(link)) return;
+    if (!recentAction(wc)) return;
+    const appLink = applicationLink(link);
+    if (appLink) return openApp(wc, appLink);
+    if (!faceit(wc.getURL()) || !/^steam:/i.test(link)) return;
     const server = csServer(link);
     if (!server) {
       send(
@@ -367,7 +471,11 @@ app.whenReady().then(async () => {
       return cb(allowCopy(wc, type, details.requestingUrl, details));
     if (type === "openExternal") {
       cb(false);
-      if (faceit(details.requestingUrl)) void connect(wc, details.externalURL);
+      if (
+        details.isMainFrame &&
+        originOf(details.requestingUrl) === originOf(wc.getURL())
+      )
+        void connect(wc, details.externalURL);
       return;
     }
     if (type === "fullscreen") return cb(true);
@@ -541,19 +649,32 @@ app.whenReady().then(async () => {
     tor.applyRTC(wc);
     guard.attach(wc);
     wc.on("did-navigate", () => {
+      if (recentAction(wc) && applicationLink(wc.getURL()))
+        void openApp(wc, applicationLink(wc.getURL()));
       gestures.delete(wc);
       mediaGrants.delete(wc);
       cameraChecks.delete(wc);
     });
     wc.on("will-frame-navigate", (e) => {
-      if (/^steam:/i.test(e.url)) {
+      if (/^(steam|tg|spotify|discord):/i.test(e.url)) {
         e.preventDefault();
-        if (e.isMainFrame || faceit(e.initiator?.url)) void connect(wc, e.url);
+        if (
+          e.isMainFrame ||
+          (/^steam:/i.test(e.url) && faceit(e.initiator?.url))
+        )
+          void connect(wc, e.url);
       }
     });
     wc.setWindowOpenHandler(({ url, disposition }) => {
       if (valid(url) && guard.blockPopup(wc, url)) return { action: "deny" };
-      if (valid(url)) send("open", url, disposition === "background-tab");
+      if (
+        valid(url) &&
+        disposition !== "background-tab" &&
+        recentAction(wc) &&
+        applicationLink(url)
+      )
+        void openApp(wc, applicationLink(url), url);
+      else if (valid(url)) send("open", url, disposition === "background-tab");
       else void connect(wc, url);
       return { action: "deny" };
     });
@@ -606,7 +727,17 @@ app.whenReady().then(async () => {
   ipcMain.on("control", (e, action, id) => {
     if (e.sender !== host || e.senderFrame !== host.mainFrame) return;
     switch (action) {
+      case "openTelegram": {
+        const wc = require("electron").webContents.fromId(activeId);
+        if (wc && wc.hostWebContents === host && wc.session === sites) {
+          const link = applicationLink(wc.getURL());
+          if (link) void openApp(wc, link);
+          else send("notice", "Ссылка Telegram не поддерживается");
+        }
+        break;
+      }
       case "active":
+        if (id !== activeId) gestures = new WeakMap();
         activeId = id;
         break;
       case "close":

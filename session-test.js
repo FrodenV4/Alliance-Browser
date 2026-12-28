@@ -59,11 +59,14 @@ server.listen(0, "127.0.0.1", async () => {
     await page.mouse.down();
     await page.mouse.move(first.x + 36, first.y + 15, { steps: 12 });
     await page.mouse.up();
+    await page.click(".tab.active", { button: "right" });
+    await click("tabSound");
     const expected = [2, root + "/two", "", root + "/one"];
     assert.deepEqual(await status(), expected);
     await restart();
     await page.waitForFunction(() => current.ready);
     assert.deepEqual(await status(), expected);
+    assert(await page.evaluate(() => current.view.isAudioMuted()));
     assert(!hits.includes("/two"));
     await click("tab:0");
     await page.waitForFunction(() => current.ready);

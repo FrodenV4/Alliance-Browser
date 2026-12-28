@@ -222,7 +222,7 @@ function updateStrip(changed) {
       strip.insertBefore(node, strip.children[j] || null);
     if (node.dataset.a !== "tab:" + j) {
       node.dataset.a = "tab:" + j;
-      node.querySelector("button").dataset.a = "closeTab:" + j;
+      node.lastElementChild.dataset.a = "closeTab:" + j;
     }
     updateTab(t);
   });
@@ -237,6 +237,21 @@ function updateTab(t) {
   node.classList.toggle("active", t === current);
   node.classList.toggle("loading", !!t.loading);
   node.classList.toggle("asleep", !!t.asleep);
+  let sound = node.querySelector(".tabSound");
+  if (t.muted || (t.playing && t.url)) {
+    if (!sound) {
+      sound = document.createElement("button");
+      sound.className = "tabSound";
+      node.lastElementChild.before(sound);
+    }
+    sound.dataset.a = "muteTab:" + node.dataset.a.split(":")[1];
+    const label = t.muted ? "Включить звук" : "Отключить звук";
+    if (sound.title !== label) {
+      sound.title = label;
+      sound.setAttribute("aria-label", label);
+      sound.innerHTML = icon(t.muted ? "volume-x" : "volume-2");
+    }
+  } else sound?.remove();
   const symbol = t.url ? "globe" : "crown";
   const key = t.url
     ? new URL(t.url).origin + "|" + (t.view ? t.iconRevision || 0 : "pending")
